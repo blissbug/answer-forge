@@ -4,8 +4,7 @@ from rq import get_current_job
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.main import get_demo_user
-from app.models import IngestionRun
+from app.models import AgentRun, AgentRunStatus, AgentRunPhase, IngestionRun, QuestionWorkflowStatus
 from app.services.agent import AgentOrchestrator
 from app.services.embeddings import EmbeddingError, GeminiEmbeddingService
 from app.services.ingestion import IngestionService, mark_ingestion_failed
@@ -21,7 +20,17 @@ def process_agent_run(run_id: str, trace_context: dict[str, str] | None = None) 
     with SessionLocal() as db:
         with span("agent.job", {"agent_run.id": run_id}, extract_trace_context(trace_context)):
             orchestrator = AgentOrchestrator(RetrievalService(GeminiEmbeddingService(settings.gemini_api_key or settings.embedding_api_key, settings.embedding_model, settings.embedding_dimensions), settings.hybrid_retrieval_enabled, settings.retrieval_candidate_multiplier, settings.retrieval_candidate_minimum), GeminiLLMProvider(settings.generation_api_key, settings.llm_model), settings.max_retrieval_rounds, settings.agent_retrieval_top_k)
-            run = orchestrator.process_run(db, uuid.UUID(run_id), get_demo_user(db).id)
+            pending = db.get(AgentRun, uuid.UUID(run_id))
+            if pending is None:
+                return
+            if pending.requested_by_id is None:
+                pending.status = AgentRunStatus.FAILED
+                pending.phase = AgentRunPhase.FAILED
+                pending.error_message = "Legacy run has no authenticated requester; generate again."
+                pending.question.workflow_status = QuestionWorkflowStatus.FAILED
+                db.commit()
+                return
+            run = orchestrator.process_run(db, uuid.UUID(run_id), pending.requested_by_id)
             if run and not run.trace_id:
                 run.trace_id = current_trace_id()
                 db.commit()

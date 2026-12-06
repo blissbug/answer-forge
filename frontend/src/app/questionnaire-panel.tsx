@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 type Questionnaire = {
   id: string;
   workspace_id: string;
   title: string;
+  original_filename: string;
   status: string;
   total_questions: number;
   approved_questions: number;
@@ -55,7 +57,7 @@ type AgentRun = {
 type SearchResult = { chunk_id: string; document_id: string; filename: string; content: string; metadata: Record<string, unknown>; similarity_score: number };
 type DocumentSuggestion = { id: string; filename: string };
 
-const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "/api";
 const activeRunStates = new Set(["QUEUED", "RUNNING"]);
 const styles: Record<string, string> = {
   hero: "flex w-full items-start justify-between gap-6 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-white via-blue-50/60 to-amber-50/60 p-7 shadow-[0_16px_50px_rgba(30,64,175,.07)]",
@@ -75,9 +77,40 @@ styles.hero += " max-md:flex-col";
 styles.evidenceHeading += " max-md:flex-col";
 styles.headerLine += " max-[480px]:pr-10";
 styles.position = "absolute right-0 top-9 whitespace-nowrap text-right text-xs font-bold text-slate-500";
+styles.hero = "questionnaire-hero";
+styles.heroActions = "questionnaire-hero-actions";
+styles.statusPill = "questionnaire-status";
+styles.progressBlock = "questionnaire-progress";
+styles.progressHeader = "questionnaire-progress-header";
+styles.progressTrack = "questionnaire-progress-track";
+styles.stats = "questionnaire-stats";
+styles.approved = "questionnaire-stat";
+styles.needsReview = "questionnaire-stat";
+styles.rejected = "questionnaire-stat";
+styles.notApplicable = "questionnaire-stat";
+styles.generateAllButton = "app-button app-button-primary";
+styles.continueButton = "app-button app-button-secondary";
+styles.exportButton = "app-button app-button-secondary";
+styles.editButton = "app-button app-button-secondary";
+styles.regenerateButton = "app-button app-button-secondary";
+styles.generateAnswerButton = "app-button app-button-primary";
+styles.saveButton = "app-button app-button-primary";
+styles.attachButton = "app-button app-button-primary";
+styles.evidenceSection = "review-evidence";
+styles.evidenceHeading = "review-evidence-heading";
+styles.emptyEvidence = "review-empty-evidence";
+styles.reviewNeutralButton = "app-button app-button-secondary";
+styles.reviewRejectButton = "app-button app-button-secondary";
+styles.reviewApproveButton = "app-button app-button-primary";
+styles.headerProgress = "review-progress";
+styles.searchAction = "app-button app-button-primary";
+styles.addEvidenceButton = "app-button app-button-primary";
+styles.cancelEvidenceButton = "app-button app-button-secondary";
+
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${apiUrl}${path}`, options);
+  if (response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("answerforge:signed-out"));
   if (!response.ok) {
     const data = await response.json().catch(() => null);
     throw new Error(data?.detail ?? "Something went wrong.");
@@ -90,12 +123,16 @@ function readable(value: string) {
   return value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdated, onDelete }: {
+export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdated, onDelete, onViewSource }: {
   questionnaire: Questionnaire;
   onBack: () => void;
   onQuestionnaireUpdated: () => Promise<void>;
   onDelete?: () => void;
+  onViewSource: (documentId: string) => void;
 }) {
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(questionnaire.title);
+  const [titleError, setTitleError] = useState("");
   const [questions, setQuestions] = useState<Question[]>([]);
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
   const [queueMessage, setQueueMessage] = useState("");
@@ -117,6 +154,11 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
     stream.addEventListener("run.failed", update);
     return () => stream.close();
   }, [questionnaire.id]);
+
+  const saveTitle = async () => {
+    if (!titleDraft.trim()) { setTitleError("Enter a name for this questionnaire."); return; }
+    try { await request(`/questionnaires/${questionnaire.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: titleDraft.trim() }) }); setEditingTitle(false); setTitleError(""); await onQuestionnaireUpdated(); } catch (error) { setTitleError(error instanceof Error ? error.message : "Could not update the name."); }
+  };
 
   const queueAll = async () => {
     setQueueing(true);
@@ -145,12 +187,13 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
   const total = questions.length || questionnaire.total_questions;
   const completed = counts.approved + counts.notApplicable;
   const progress = total ? Math.round((completed / total) * 100) : 0;
+  const reviewable = questions.filter((question) => Boolean(question.current_answer_version_id));
   const selected = questions.find((question) => question.id === selectedQuestionId) ?? null;
 
   return <main className="questionnaire-overview">
     <button className="back-link" onClick={onBack}>← Knowledge Base</button>
     <section className={styles.hero}>
-      <div><p className="eyebrow">Questionnaire</p><h1>{questionnaire.title}</h1><p className="muted">{total} questions · {readable(questionnaire.status)}</p></div>
+      <div><p className="eyebrow">Questionnaire</p>{editingTitle ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void saveTitle(); }}><input aria-label="Questionnaire name" value={titleDraft} onChange={(event) => setTitleDraft(event.target.value)} maxLength={512} autoFocus /><button type="submit" className="app-button app-button-primary">Save</button><button type="button" className="app-button app-button-secondary" onClick={() => { setEditingTitle(false); setTitleDraft(questionnaire.title); setTitleError(""); }}>Cancel</button></form> : <div className="title-heading"><h1>{questionnaire.title}</h1><button className="title-edit-button" onClick={() => setEditingTitle(true)} aria-label="Edit questionnaire name">Edit</button></div>}{titleError && <p role="alert">{titleError}</p>}<p className="original-name">Original file: {questionnaire.original_filename}</p><p className="muted">{total} questions · {readable(questionnaire.status)}</p></div>
       <div className={styles.heroActions}><span className={styles.statusPill}>{readable(questionnaire.status)}</span>{onDelete && <button className="questionnaire-delete" onClick={onDelete} title="Delete questionnaire" aria-label="Delete questionnaire"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v6m4-6v6" /></svg></button>}</div>
     </section>
     <div className={styles.progressBlock}><div className={styles.progressHeader}><span>Completion</span><strong>{progress}%</strong></div><div className={styles.progressTrack}><span style={{ width: `${progress}%` }} /></div><p>{completed} of {total} questions approved or not applicable</p></div>
@@ -161,9 +204,9 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
       <div className={styles.notApplicable}><strong>{counts.notApplicable}</strong><span>Not applicable</span></div>
     </div>
     <div className="questionnaire-actions">
-      <button className={styles.generateAllButton} onClick={() => void queueAll()} disabled={queueing}>{queueing ? "Queueing…" : "Generate Answers"}</button>
-      <button className={styles.continueButton} onClick={() => setSelectedQuestionId(questions.find((item) => !["APPROVED", "REJECTED", "NOT_APPLICABLE"].includes(item.workflow_status))?.id ?? questions[0]?.id ?? null)} disabled={!questions.length}>Continue review</button>
-      <a className={styles.exportButton} href={`${apiUrl}/questionnaires/${questionnaire.id}/export?format=csv`}>Export approved CSV</a>
+      <button className={styles.generateAllButton} onClick={() => void queueAll()} disabled={queueing} title={queueing ? "Answers are being queued" : undefined}>{queueing ? "Queueing…" : "Generate Answers"}</button>
+      <span className="action-hint" tabIndex={!reviewable.length ? 0 : undefined} title={!reviewable.length ? "No answer has been generated yet" : undefined}><button className={styles.continueButton} onClick={() => setSelectedQuestionId(reviewable.find((item) => !["APPROVED", "REJECTED", "NOT_APPLICABLE"].includes(item.workflow_status))?.id ?? reviewable[0]?.id ?? null)} disabled={!reviewable.length}>Continue review</button></span>
+      {counts.approved ? <a className={styles.exportButton} href={`${apiUrl}/questionnaires/${questionnaire.id}/export?format=csv`}>Export approved CSV</a> : <span className="action-hint" tabIndex={0} title="Approve an answer before exporting"><button className={styles.continueButton} disabled>Export approved CSV</button></span>}
     </div>
     {queueMessage && <p className="generation-message" role="status">{queueMessage}</p>}
     <div className="tabs"><button className="active">Questions</button></div>
@@ -172,7 +215,7 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
         <span>{question.position}</span><strong>{question.question_text}</strong><div className={styles.questionState}><em className={`${styles.statusLabel} ${styles[`status${question.workflow_status.replaceAll("_", "")}`] ?? ""}`}>{readable(question.workflow_status)}</em>{question.current_answer_evidence_status === "MISSING" && <span className={styles.missingEvidenceIcon} title="No supported evidence found" aria-label="No supported evidence found">!</span>}</div>
       </button>)}
     </div>
-    {selected && <QuestionReview question={selected} workspaceId={questionnaire.workspace_id} questionnaireTitle={questionnaire.title} questionCount={questions.length} onClose={() => { setSelectedQuestionId(null); void refresh(); }} onChanged={refresh} onDecision={async (resolvedQuestionId) => {
+    {selected && <QuestionReview question={selected} workspaceId={questionnaire.workspace_id} questionnaireTitle={questionnaire.title} questionCount={questions.length} onClose={() => { setSelectedQuestionId(null); void refresh(); }} onViewSource={onViewSource} onChanged={refresh} onDecision={async (resolvedQuestionId) => {
       const nextQuestions = await refresh();
       const currentIndex = nextQuestions.findIndex((item) => item.id === resolvedQuestionId);
       const unresolved = (item: Question) => !["APPROVED", "REJECTED", "NOT_APPLICABLE"].includes(item.workflow_status);
@@ -182,12 +225,13 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
   </main>;
 }
 
-function QuestionReview({ question, workspaceId, questionnaireTitle, questionCount, onClose, onChanged, onDecision }: {
+function QuestionReview({ question, workspaceId, questionnaireTitle, questionCount, onClose, onViewSource, onChanged, onDecision }: {
   question: Question;
   workspaceId: string;
   questionnaireTitle: string;
   questionCount: number;
   onClose: () => void;
+  onViewSource: (documentId: string) => void;
   onChanged: () => Promise<Question[]>;
   onDecision: (resolvedQuestionId: string) => Promise<void>;
 }) {
@@ -243,10 +287,11 @@ function QuestionReview({ question, workspaceId, questionnaireTitle, questionCou
     if (!draft.trim()) return;
     setBusy(true);
     try {
-      await request(`/questions/${question.id}/answers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer_text: draft, evidence_status: "MISSING" }) });
+      const saved = await request<AnswerVersion>(`/questions/${question.id}/answers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer_text: draft, evidence_status: "MISSING" }) });
+      setAnswer(saved);
+      setCitations([]);
       setEditing(false);
       await onChanged();
-      await refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save the answer."); } finally { setBusy(false); }
   };
 
@@ -295,22 +340,22 @@ function QuestionReview({ question, workspaceId, questionnaireTitle, questionCou
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not attach evidence."); } finally { setEvidenceBusy(false); }
   };
 
-  return <div className="review-overlay"><section className={`review-modal ${styles.reviewModal}`}>
+  return createPortal(<div className="review-overlay"><section className={`review-modal ${styles.reviewModal}`}>
     <header className={styles.reviewHeader}><div className={styles.headerLine}><div><p className="eyebrow">Review questionnaire</p><strong>{questionnaireTitle}</strong></div><span className={styles.position}>{question.position} / {questionCount}</span><button className="absolute right-0 top-0 grid h-8 w-8 place-items-center rounded-md text-xl text-slate-500 hover:bg-slate-200" onClick={onClose} aria-label="Close review">×</button></div><div className={styles.headerProgress}><span style={{ width: `${Math.min(100, Math.round((question.position / Math.max(1, questionCount)) * 100))}%` }} /></div></header>
     <main className={styles.reviewBody}>
-      <section className={styles.questionSection}><div className="review-label">Question</div><h2>{question.question_text}</h2></section>
+      <section className={styles.questionSection}><div className="review-label">Question</div><h2>{question.question_text}</h2>{["APPROVED", "REJECTED", "NOT_APPLICABLE"].includes(question.workflow_status) && <p className="prior-decision">Current decision: {readable(question.workflow_status)}. A new decision will replace it.</p>}</section>
       <section className={styles.answerSection}><div className="review-label">Answer</div>
-        {activeRun && <p className="agent-state"><span className="status-dot status-dot-processing" /> {activeRun.phase === "QUEUED" ? "AnswerForge has queued this answer." : `AnswerForge is ${readable(activeRun.phase).toLowerCase()}.`}{activeRun.status === "QUEUED" && <button className={styles.regenerateButton} onClick={() => void retryQueued()} disabled={busy}>Retry queue</button>}</p>}
+        {activeRun && <p className="agent-state"><span className="status-dot status-dot-processing" /> {activeRun.phase === "QUEUED" ? "AnswerForge has queued this answer." : `AnswerForge is ${readable(activeRun.phase).toLowerCase()}.`}{activeRun.status === "QUEUED" && <button className={styles.regenerateButton} onClick={() => void retryQueued()} disabled={busy} title={busy ? "An action is in progress" : undefined}>Retry queue</button>}</p>}
         {answer && <p className={styles.answerMeta}>{answer.origin === "AGENT" ? "Generated by AnswerForge" : answer.origin === "EDITED" ? "Edited by human" : answer.origin === "MANUAL" ? "Written by human" : "Imported answer"} · v{answer.version_number}</p>}
-        {editing ? <><textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={8} /><button className={styles.saveButton} onClick={() => void save()} disabled={busy || !draft.trim()}>Save revision</button></> : answer ? <><p className="answer-copy">{answer.answer_text}</p><div className="inline-actions"><button className={styles.editButton} onClick={() => setEditing(true)}>Edit answer</button><button className={styles.regenerateButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)}>Regenerate</button></div></> : <div className="inline-actions"><button className={styles.generateAnswerButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)}>Generate answer</button><button className={styles.editButton} onClick={() => setEditing(true)}>Write answer</button></div>}
+        {editing ? <><textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={8} /><button className={styles.saveButton} onClick={() => void save()} disabled={busy || !draft.trim()} title={busy ? "Saving your answer" : !draft.trim() ? "Write an answer before saving" : undefined}>Save revision</button></> : answer ? <><p className="answer-copy">{answer.answer_text}</p><div className="inline-actions"><button className={styles.editButton} onClick={() => setEditing(true)}>Edit answer</button><button className={styles.regenerateButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Regenerate</button></div></> : <div className="inline-actions"><button className={styles.generateAnswerButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Generate answer</button><button className={styles.editButton} onClick={() => setEditing(true)}>Write answer</button></div>}
       </section>
       <section className={`evidence-panel ${styles.evidenceSection}`}><div className={styles.evidenceHeading}><div><div className="review-label">Evidence <span className={styles.evidenceCount}>· {answer?.evidence_status ?? "MISSING"} · {citations.length} source{citations.length === 1 ? "" : "s"}</span></div><p>Sources are stored as snapshots, so they remain readable even if knowledge is later removed.</p></div>{answer && <button className={styles.attachButton} onClick={() => setEvidenceOpen((open) => !open)}>{evidenceOpen ? "Close" : "+ Find evidence"}</button>}</div>
-                {evidenceOpen && <div className={styles.evidenceSearch}><div className={styles.searchTitle}>Find supporting company evidence</div><label>Search company knowledge<input value={evidenceQuery} onChange={(event) => setEvidenceQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchEvidence(); }} placeholder="Start typing a document or topic…" /></label><button className={styles.searchAction} onClick={() => void searchEvidence()} disabled={evidenceBusy || evidenceQuery.trim().length < 2}>Search</button>{documentSuggestions.length > 0 && <div className={styles.suggestions}>{documentSuggestions.map((document) => <button key={document.id} className={styles.suggestion} onClick={() => setEvidenceQuery(document.filename)}><span>Document</span>{document.filename}</button>)}</div>}<p className={styles.searchHint}>{evidenceQuery.trim().length < 2 ? "Type at least two characters for document suggestions and search." : evidenceBusy ? "Searching knowledge…" : "Select a passage, then add it as evidence."}</p>{evidenceResults.length > 0 && <div className={styles.resultPicker}>{evidenceResults.map((result) => <button key={result.chunk_id} className={result.chunk_id === selectedEvidence?.chunk_id ? styles.selectedResult : styles.resultOption} onClick={() => setSelectedEvidence(result)}><span><strong>{result.filename}</strong> · Page {String(result.metadata.page_number ?? "—")}</span><p>{result.content}</p></button>)}</div>}<div className={styles.searchActions}><button className={styles.cancelEvidenceButton} onClick={() => { setEvidenceOpen(false); setSelectedEvidence(null); }}>Cancel</button>{selectedEvidence && <button className={styles.addEvidenceButton} onClick={() => void attachEvidence(selectedEvidence)} disabled={evidenceBusy}>Add evidence</button>}</div></div>}
-        {citations.length ? <div className="citation-list">{citations.map((citation) => <article key={citation.id}><div className={styles.citationTitle}><strong>{citation.document_filename}{citation.page_number ? ` · Page ${citation.page_number}` : ""}</strong>{citation.source_removed ? <button className="text-action source-disabled" disabled title="Source removed from knowledge">View source ↗</button> : <button className="text-action" onClick={() => { window.location.assign(`/?document=${citation.document_id}&tab=content`); }}>View source ↗</button>}</div>{citation.source_removed && <p className="removed-source-copy">This source is no longer active. The quoted evidence snapshot is retained for historical context.</p>}<p>{expandedCitations.has(citation.id) ? citation.quoted_text.replaceAll("\\\\n", " ") : `${citation.quoted_text.replaceAll("\\\\n", " ").slice(0, 280)}${citation.quoted_text.replaceAll("\\\\n", " ").length > 280 ? "…" : ""}`}</p>{citation.quoted_text.replaceAll("\\\\n", " ").length > 280 && <button className="text-action" onClick={() => setExpandedCitations((current) => { const next = new Set(current); if (next.has(citation.id)) next.delete(citation.id); else next.add(citation.id); return next; })}>{expandedCitations.has(citation.id) ? "Show less" : "Show more"}</button>}</article>)}</div> : <div className={styles.emptyEvidence}><strong>{answer?.origin === "EDITED" || answer?.origin === "MANUAL" ? "No supported evidence found for this human edit" : activeRun ? "Evidence is being gathered" : "No evidence attached"}</strong><p>{answer?.origin === "EDITED" || answer?.origin === "MANUAL" ? "Attach company knowledge below to retain a human-selected citation. This does not automatically mark the answer as supported." : activeRun ? "Citations will appear only when the generated answer is ready." : "This answer does not currently have supporting company knowledge citations."}</p></div>}
+                {evidenceOpen && <div className={styles.evidenceSearch}><div className={styles.searchTitle}>Find supporting company evidence</div><label>Search company knowledge<input value={evidenceQuery} onChange={(event) => setEvidenceQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchEvidence(); }} placeholder="Start typing a document or topic…" /></label><button className={styles.searchAction} onClick={() => void searchEvidence()} disabled={evidenceBusy || evidenceQuery.trim().length < 2} title={evidenceBusy ? "Searching knowledge" : evidenceQuery.trim().length < 2 ? "Enter at least two characters" : undefined}>Search</button>{documentSuggestions.length > 0 && <div className={styles.suggestions}>{documentSuggestions.map((document) => <button key={document.id} className={styles.suggestion} onClick={() => setEvidenceQuery(document.filename)}><span>Document</span>{document.filename}</button>)}</div>}<p className={styles.searchHint}>{evidenceQuery.trim().length < 2 ? "Type at least two characters for document suggestions and search." : evidenceBusy ? "Searching knowledge…" : "Select a passage, then add it as evidence."}</p>{evidenceResults.length > 0 && <div className={styles.resultPicker}>{evidenceResults.map((result) => <button key={result.chunk_id} className={result.chunk_id === selectedEvidence?.chunk_id ? styles.selectedResult : styles.resultOption} onClick={() => setSelectedEvidence(result)}><span><strong>{result.filename}</strong> · Page {String(result.metadata.page_number ?? "—")}</span><p>{result.content}</p></button>)}</div>}<div className={styles.searchActions}><button className={styles.cancelEvidenceButton} onClick={() => { setEvidenceOpen(false); setSelectedEvidence(null); }}>Cancel</button>{selectedEvidence && <button className={styles.addEvidenceButton} onClick={() => void attachEvidence(selectedEvidence)} disabled={evidenceBusy} title={evidenceBusy ? "Adding evidence" : undefined}>Add evidence</button>}</div></div>}
+        {citations.length ? <div className="citation-list">{citations.map((citation) => <article key={citation.id}><div className={styles.citationTitle}><strong>{citation.document_filename}{citation.page_number ? ` · Page ${citation.page_number}` : ""}</strong>{citation.source_removed ? <button className="text-action source-disabled" disabled title="Source removed from knowledge">View source ↗</button> : <button className="text-action" onClick={() => onViewSource(citation.document_id)}>View source ↗</button>}</div>{citation.source_removed && <p className="removed-source-copy">This source is no longer active. The quoted evidence snapshot is retained for historical context.</p>}<p>{expandedCitations.has(citation.id) ? citation.quoted_text.replaceAll("\\\\n", " ") : `${citation.quoted_text.replaceAll("\\\\n", " ").slice(0, 280)}${citation.quoted_text.replaceAll("\\\\n", " ").length > 280 ? "…" : ""}`}</p>{citation.quoted_text.replaceAll("\\\\n", " ").length > 280 && <button className="text-action" onClick={() => setExpandedCitations((current) => { const next = new Set(current); if (next.has(citation.id)) next.delete(citation.id); else next.add(citation.id); return next; })}>{expandedCitations.has(citation.id) ? "Show less" : "Show more"}</button>}</article>)}</div> : <div className={styles.emptyEvidence}><strong>{answer?.origin === "EDITED" || answer?.origin === "MANUAL" ? "No supported evidence found for this human edit" : activeRun ? "Evidence is being gathered" : "No evidence attached"}</strong><p>{answer?.origin === "EDITED" || answer?.origin === "MANUAL" ? "Attach company knowledge below to retain a human-selected citation. This does not automatically mark the answer as supported." : activeRun ? "Citations will appear only when the generated answer is ready." : "This answer does not currently have supporting company knowledge citations."}</p></div>}
       </section>
       {runs[0] && <section><div className="review-label">Generation details</div><p className="muted">Latest run: {readable(runs[0].status)} · {runs[0].retrieval_rounds} retrieval round{runs[0].retrieval_rounds === 1 ? "" : "s"}{runs[0].latency_ms ? ` · ${(runs[0].latency_ms / 1000).toFixed(1)}s` : ""}</p>{runs[0].error_message && <p className="agent-error">{runs[0].error_message}</p>}</section>}
       {message && <p className="agent-message" role="status">{message}</p>}
     </main>
-    <footer><button className={styles.reviewNeutralButton} onClick={() => void action("not-applicable")} disabled={busy}>Not applicable</button><button className={styles.reviewRejectButton} onClick={() => void action("reject")} disabled={busy || !answer}>Reject</button><button className={styles.reviewApproveButton} onClick={() => void action("approve")} disabled={busy || (!answer && !draft.trim())}>Approve →</button></footer>
-  </section></div>;
+    <footer><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : undefined}><button className={styles.reviewNeutralButton} onClick={() => void action("not-applicable")} disabled={busy}>Not applicable</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewRejectButton} onClick={() => void action("reject")} disabled={busy || !answer}>Reject</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewApproveButton} onClick={() => void action("approve")} disabled={busy || !answer}>Approve →</button></span></footer>
+  </section></div>, document.body);
 }

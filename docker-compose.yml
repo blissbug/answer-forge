@@ -97,6 +97,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-/api}"
+        NEXT_PUBLIC_DEMO_VIDEO_URL: "${NEXT_PUBLIC_DEMO_VIDEO_URL:-}"
     restart: unless-stopped
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
@@ -109,7 +110,11 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
-    ports: ["80:80"]
+    ports:
+      - "${CADDY_BIND_HOST:-127.0.0.1}:80:80"
+      - "${CADDY_BIND_HOST:-127.0.0.1}:443:443"
+    environment:
+      CADDY_SITE: ${CADDY_SITE:-http://localhost}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

@@ -5,6 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    public_base_url: str = "http://localhost"
     database_url: str = "postgresql+psycopg://answerforge:answerforge@localhost:5432/answerforge"
     storage_path: Path = Path("./storage")
     max_upload_size_mb: int = 20

@@ -123,6 +123,10 @@ class QuestionnaireCreate(BaseModel):
     context: str | None = Field(default=None, max_length=5000)
 
 
+class QuestionnaireUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=512)
+
+
 class QuestionnaireRead(BaseModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
@@ -133,6 +137,7 @@ class QuestionnaireRead(BaseModel):
     context: str | None
     original_filename: str
     created_at: datetime
+    updated_at: datetime
     completed_at: datetime | None
     total_questions: int = 0
     approved_questions: int = 0

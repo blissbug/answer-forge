@@ -1,7 +1,6 @@
-# Local HTTP ingress. Replace this address with a real domain (without the
-# http:// scheme) later and Caddy will provision HTTPS automatically.
-http://localhost {
-    # FastAPI routes have no /api prefix, so handle_path strips it.
+# Caddy is the only host-published service. Set CADDY_SITE to a real domain
+# and publish 80/443 when deploying; localhost uses HTTP only for local use.
+{$CADDY_SITE:http://localhost} {
     handle_path /api/* {
         reverse_proxy api:8000 {
             flush_interval -1

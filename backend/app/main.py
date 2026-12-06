@@ -9,14 +9,15 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.auth import router as auth_router, current_user_id, session_for, workspace_for_resource, has_membership, stream_authorized
 from app.database import SessionLocal, engine, get_db
-from app.models import AgentRun, AgentRunStatus, AnswerOrigin, AnswerVersion, Citation, Document, DocumentChunk, DocumentStatus, EvidenceStatus, IngestionRun, IngestionRunStatus, Question, Questionnaire, QuestionnaireStatus, QuestionWorkflowStatus, User, Workspace
-from app.schemas import AgentRunRead, AnswerCreate, AnswerVersionRead, ChunkRead, CitationCreate, CitationRead, DocumentRead, DocumentUpdate, DocumentUploadAccepted, GenerateRequest, IngestionRunRead, KnowledgeAskRead, KnowledgeAskRequest, NotApplicableRequest, PageRead, QuestionRead, QuestionnaireCreate, QuestionnairePreview, QuestionnaireRead, SearchRequest, SearchResult, WorkspaceCreate, WorkspaceRead
+from app.models import AgentRun, AgentRunStatus, AnswerOrigin, AnswerVersion, Citation, Document, DocumentChunk, DocumentStatus, EvidenceStatus, IngestionRun, IngestionRunStatus, Question, Questionnaire, QuestionnaireStatus, QuestionWorkflowStatus, User, Workspace, WorkspaceMembership
+from app.schemas import AgentRunRead, AnswerCreate, AnswerVersionRead, ChunkRead, CitationCreate, CitationRead, DocumentRead, DocumentUpdate, DocumentUploadAccepted, GenerateRequest, IngestionRunRead, KnowledgeAskRead, KnowledgeAskRequest, NotApplicableRequest, PageRead, QuestionRead, QuestionnaireCreate, QuestionnairePreview, QuestionnaireRead, QuestionnaireUpdate, SearchRequest, SearchResult, WorkspaceCreate, WorkspaceRead
 from app.services.embeddings import EmbeddingError, GeminiEmbeddingService
 from app.services.ingestion import remove_from_knowledge
 from app.services.retrieval import RetrievalService
@@ -34,6 +35,40 @@ app = FastAPI(title="AnswerForge API", version="0.1.0")
 settings = get_settings()
 configure_telemetry(settings, app=app, engine=engine)
 logger = logging.getLogger(__name__)
+app.include_router(auth_router)
+
+
+@app.middleware("http")
+async def protect_api(request: Request, call_next):
+    path = request.url.path
+    if path in {"/health", "/auth/status", "/auth/google/start", "/auth/google/callback"}:
+        return await call_next(request)
+    with SessionLocal() as db:
+        session = session_for(db, request.cookies.get("answerforge_session"))
+        if session is None:
+            return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
+        user_id = session.user_id
+        request.state.user_id = user_id
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            if origin != get_settings().public_base_url.rstrip("/"):
+                return JSONResponse({"detail": "Request origin not allowed."}, status_code=403)
+        if not path.startswith("/auth/") and path != "/workspaces":
+            parts = path.strip("/").split("/")
+            if len(parts) < 2:
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            try:
+                resource_id = uuid.UUID(parts[1])
+            except ValueError:
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            workspace_id = workspace_for_resource(db, parts[0], resource_id)
+            if workspace_id is None or not has_membership(db, user_id, workspace_id):
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+    marker = current_user_id.set(user_id)
+    try:
+        return await call_next(request)
+    finally:
+        current_user_id.reset(marker)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 
 SUPPORTED_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
@@ -43,8 +78,8 @@ def get_storage() -> LocalFileStorage:
     return LocalFileStorage(get_settings().storage_path)
 
 
-def get_questionnaire_previews() -> QuestionnairePreviewStore:
-    return QuestionnairePreviewStore(get_settings().storage_path)
+def get_questionnaire_previews(workspace_id: uuid.UUID) -> QuestionnairePreviewStore:
+    return QuestionnairePreviewStore(get_settings().storage_path / "previews" / str(current_user_id.get()) / str(workspace_id))
 
 
 def get_agent_queue() -> AgentQueue:
@@ -92,14 +127,10 @@ def get_questionnaire_or_404(db: Session, questionnaire_id: uuid.UUID) -> Questi
     return questionnaire
 
 
-def get_demo_user(db: Session) -> User:
-    user = db.scalar(select(User).order_by(User.name).limit(1))
-    if user:
-        return user
-    user = User(name="Demo User")
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+def get_current_user(db: Session) -> User:
+    user = db.get(User, current_user_id.get())
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to continue.")
     return user
 
 
@@ -110,8 +141,10 @@ def health() -> dict[str, str]:
 
 @app.post("/workspaces", response_model=WorkspaceRead, status_code=status.HTTP_201_CREATED)
 def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db)) -> Workspace:
-    workspace = Workspace(name=payload.name.strip(), created_by=get_demo_user(db))
+    workspace = Workspace(name=payload.name.strip(), created_by=get_current_user(db))
     db.add(workspace)
+    db.flush()
+    db.add(WorkspaceMembership(workspace_id=workspace.id, user_id=workspace.created_by_id, role="owner"))
     db.commit()
     db.refresh(workspace)
     return workspace
@@ -119,7 +152,7 @@ def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db)) ->
 
 @app.get("/workspaces", response_model=list[WorkspaceRead])
 def list_workspaces(db: Session = Depends(get_db)) -> list[Workspace]:
-    return list(db.scalars(select(Workspace).order_by(Workspace.created_at.desc())))
+    return list(db.scalars(select(Workspace).join(WorkspaceMembership).where(WorkspaceMembership.user_id == current_user_id.get()).order_by(Workspace.created_at.desc())))
 
 
 @app.post("/workspaces/{workspace_id}/questionnaires/preview", response_model=QuestionnairePreview)
@@ -128,7 +161,10 @@ async def preview_questionnaire(workspace_id: uuid.UUID, file: UploadFile = File
     filename = Path(file.filename or "").name
     if Path(filename).suffix.lower() not in {".csv", ".xlsx"}:
         raise HTTPException(status_code=415, detail="Only CSV and XLSX questionnaires are supported.")
-    data = await file.read()
+    max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"File exceeds the {get_settings().max_upload_size_mb} MB upload limit.")
     if not data:
         raise HTTPException(status_code=400, detail="The uploaded questionnaire is empty.")
     token = previews.save(filename, data)
@@ -153,7 +189,7 @@ def create_questionnaire(workspace_id: uuid.UUID, payload: QuestionnaireCreate, 
     source_path = storage.save_questionnaire(workspace_id, original_filename, preview_path)
     questionnaire = Questionnaire(workspace_id=workspace_id, title=payload.title.strip(), status=QuestionnaireStatus.READY, question_column=payload.question_column, answer_column=payload.answer_column, context=payload.context.strip() if payload.context else None, storage_path=source_path, original_filename=original_filename, source_format=preview_path.suffix.lower().lstrip("."))
     db.add(questionnaire); db.flush()
-    user = get_demo_user(db)
+    user = get_current_user(db)
     for position, (row_number, row) in enumerate(usable_rows, start=1):
         question = Question(questionnaire_id=questionnaire.id, question_text=row[payload.question_column].strip(), workflow_status=QuestionWorkflowStatus.EXTRACTED, position=position, original_row=row_number, source_row=row)
         db.add(question); db.flush()
@@ -168,12 +204,24 @@ def create_questionnaire(workspace_id: uuid.UUID, payload: QuestionnaireCreate, 
 @app.get("/workspaces/{workspace_id}/questionnaires", response_model=list[QuestionnaireRead])
 def list_questionnaires(workspace_id: uuid.UUID, db: Session = Depends(get_db)) -> list[Questionnaire]:
     get_workspace_or_404(db, workspace_id)
-    return list(db.scalars(select(Questionnaire).where(Questionnaire.workspace_id == workspace_id).order_by(Questionnaire.created_at.desc())))
+    return list(db.scalars(select(Questionnaire).where(Questionnaire.workspace_id == workspace_id).order_by(Questionnaire.updated_at.desc(), Questionnaire.created_at.desc())))
 
 
 @app.get("/questionnaires/{questionnaire_id}", response_model=QuestionnaireRead)
 def get_questionnaire(questionnaire_id: uuid.UUID, db: Session = Depends(get_db)) -> Questionnaire:
     return get_questionnaire_or_404(db, questionnaire_id)
+
+
+@app.patch("/questionnaires/{questionnaire_id}", response_model=QuestionnaireRead)
+def update_questionnaire(questionnaire_id: uuid.UUID, payload: QuestionnaireUpdate, db: Session = Depends(get_db)) -> Questionnaire:
+    questionnaire = get_questionnaire_or_404(db, questionnaire_id)
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Title cannot be blank.")
+    questionnaire.title = title
+    db.commit()
+    db.refresh(questionnaire)
+    return questionnaire
 
 
 @app.delete("/questionnaires/{questionnaire_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -198,7 +246,7 @@ def write_answer(question_id: uuid.UUID, payload: AnswerCreate, db: Session = De
     question = db.get(Question, question_id)
     if not question: raise HTTPException(status_code=404, detail="Question not found.")
     cancel_active_agent_runs(db, question)
-    version = create_version(db, question, payload.answer_text, EvidenceStatus.MISSING, AnswerOrigin.MANUAL if not question.current_answer_version_id else AnswerOrigin.EDITED, get_demo_user(db).id)
+    version = create_version(db, question, payload.answer_text, EvidenceStatus.MISSING, AnswerOrigin.MANUAL if not question.current_answer_version_id else AnswerOrigin.EDITED, get_current_user(db).id)
     db.commit(); db.refresh(version); return version
 
 
@@ -276,7 +324,7 @@ def enqueue_generation(db: Session, question: Question, payload: GenerateRequest
     existing = db.scalar(select(AgentRun).where(AgentRun.question_id == question.id, AgentRun.status.in_([AgentRunStatus.QUEUED, AgentRunStatus.RUNNING])))
     if existing:
         return existing
-    run = AgentRun(question_id=question.id, status=AgentRunStatus.QUEUED, model_provider="gemini", model_name=get_settings().llm_model, feedback=payload.feedback, trace_id=current_trace_id())
+    run = AgentRun(question_id=question.id, requested_by_id=current_user_id.get(), status=AgentRunStatus.QUEUED, model_provider="gemini", model_name=get_settings().llm_model, feedback=payload.feedback, trace_id=current_trace_id())
     question.workflow_status = QuestionWorkflowStatus.QUEUED
     question.questionnaire.status = QuestionnaireStatus.IN_REVIEW
     question.questionnaire.completed_at = None
@@ -352,6 +400,14 @@ def _sse_runs(request: Request, question_id: uuid.UUID | None = None, questionna
         heartbeat_at = 0
         while not await request.is_disconnected():
             with SessionLocal() as stream_db:
+                if question_id is not None:
+                    stream_question = stream_db.get(Question, question_id)
+                    stream_workspace_id = stream_question.questionnaire.workspace_id if stream_question else None
+                else:
+                    stream_questionnaire = stream_db.get(Questionnaire, questionnaire_id)
+                    stream_workspace_id = stream_questionnaire.workspace_id if stream_questionnaire else None
+                if not stream_workspace_id or not stream_authorized(request, stream_db, stream_workspace_id):
+                    break
                 statement = select(AgentRun).order_by(AgentRun.updated_at, AgentRun.created_at)
                 if question_id is not None:
                     statement = statement.where(AgentRun.question_id == question_id)
@@ -399,10 +455,10 @@ async def upload_document(workspace_id: uuid.UUID, file: UploadFile = File(...),
     mime_type = SUPPORTED_TYPES.get(suffix)
     if not mime_type:
         raise HTTPException(status_code=415, detail="Only PDF, TXT, and MD files are supported.")
-    body = await file.read()
+    max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
+    body = await file.read(max_bytes + 1)
     if not body:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
-    max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
     if len(body) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File exceeds the {get_settings().max_upload_size_mb} MB upload limit.")
 
@@ -443,7 +499,7 @@ def list_documents(workspace_id: uuid.UUID, visibility: str = Query("active", pa
         query = query.where(Document.is_deleted.is_(False))
     elif visibility == "removed":
         query = query.where(Document.is_deleted.is_(True))
-    return list(db.scalars(query.order_by(Document.created_at.desc())))
+    return list(db.scalars(query.order_by(Document.updated_at.desc(), Document.created_at.desc())))
 
 
 @app.post("/workspaces/{workspace_id}/documents/requeue")
@@ -485,6 +541,8 @@ def stream_document_events(workspace_id: uuid.UUID, request: Request, db: Sessio
         heartbeat_at = 0
         while not await request.is_disconnected():
             with SessionLocal() as stream_db:
+                if not stream_authorized(request, stream_db, workspace_id):
+                    break
                 runs = list(stream_db.scalars(select(IngestionRun).join(Document).where(Document.workspace_id == workspace_id).order_by(IngestionRun.updated_at, IngestionRun.created_at)))
                 payload = [IngestionRunRead.model_validate(run).model_dump(mode="json") for run in runs]
             snapshot = json.dumps(payload, separators=(",", ":"), sort_keys=True)
@@ -566,7 +624,7 @@ def open_original(document_id: uuid.UUID, db: Session = Depends(get_db), storage
     document = get_document_or_404(db, document_id)
     if not storage.exists(document.storage_path):
         raise HTTPException(status_code=404, detail="Original source file is unavailable.")
-    return HTMLResponse(f"<title>Starting download…</title><p>Starting download…</p><iframe hidden src=\"/documents/{document_id}/original/download\"></iframe><script>window.setTimeout(() => window.close(), 500)</script>")
+    return HTMLResponse(f"<title>Starting download…</title><p>Starting download…</p><iframe hidden src=\"/api/documents/{document_id}/original/download\"></iframe><script>window.setTimeout(() => window.close(), 500)</script>")
 
 
 @app.get("/documents/{document_id}/original/download")

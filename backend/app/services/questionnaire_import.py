@@ -20,6 +20,10 @@ class QuestionnairePreviewStore:
         return token
 
     def find(self, token: str) -> Path:
+        try:
+            token = str(uuid.UUID(token))
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=404, detail="Questionnaire preview has expired. Upload the file again.")
         matches = list(self.root.glob(f"{token}-*"))
         if len(matches) != 1:
             raise HTTPException(status_code=404, detail="Questionnaire preview has expired. Upload the file again.")

@@ -1,9 +1,8 @@
-# AnswerForge — Stages 1–3
+# AnswerForge
 
-AnswerForge is an enterprise questionnaire workflow built around reusable
-company knowledge and evidence-aware AI assistance. This repository implements
-Stage 1 knowledge management, Stage 2 human questionnaire workflow, and the
-Stage 3 grounded-generation orchestration baseline.
+AnswerForge is a prototype questionnaire workflow built around reusable
+company knowledge and evidence-aware AI assistance. It supports document
+ingestion, hybrid retrieval, answer generation, and human review.
 
 ## Roadmap
 
@@ -11,9 +10,11 @@ Stage 3 grounded-generation orchestration baseline.
    parser output/chunk inspection, pgvector retrieval, and lifecycle-safe
    removal.
 2. **Stage 2 — Questionnaire Workflow:** CSV/XLSX mapping/import,
-   immutable answer versions, manual evidence, review decisions, and CSV export.
-3. **Stage 3 — Agent Orchestration (current baseline):** bounded retrieval,
+   answer versions, manual evidence, review decisions, and CSV export.
+3. **Stage 3 — Agent Orchestration:** bounded retrieval,
    grounded drafts, verification, AgentRun tracing, and Redis/RQ workers.
+4. **Stage 4 — Retrieval and ingestion:** hybrid retrieval, HNSW and full-text
+   indexes, and an asynchronous ingestion worker.
 
 ## Architecture
 
@@ -40,25 +41,16 @@ tests are in `backend/`. PostgreSQL uses `pgvector/pgvector:pg16` locally.
 
 ## Run locally
 
-1. Start PostgreSQL and Redis: `docker compose up -d db redis`. If port 5432 is already used,
-   start it on another host port with `POSTGRES_PORT=5433 docker compose up -d db`
-   and set `DATABASE_URL` in `backend/.env` to port 5433. If Redis port 6379
-   is already in use, either use that local Redis through `REDIS_URL`, or run
-   `REDIS_PORT=6380 docker compose up -d redis` and set `REDIS_URL=redis://localhost:6380/0`.
-2. Create `backend/.env` from `backend/.env.example`, add a Gemini API key as
-   `GEMINI_API_KEY` (the existing generic `EMBEDDING_API_KEY` alias also works),
-   and install API dependencies: `cd backend && pip install -e '.[dev]'`.
-3. Run the database migration: `cd backend && alembic upgrade head`.
-4. Start the API: `cd backend && uvicorn app.main:app --reload`.
-5. In another terminal, start the UI: `cd frontend && npm run dev`.
-6. Start an agent worker when using generation. On macOS use the non-forking
-   worker required by the Gemini SDK: `cd backend && rq worker --worker-class
-   rq.worker.SimpleWorker answerforge-agent`. Linux deployments can use the
-   default RQ worker process.
+Use the Docker Compose stack and its same-origin Caddy proxy. Configure Google sign-in and the provider keys following [docs/demo.md](docs/demo.md), then run:
 
-The frontend expects `http://localhost:8000` by default. Set
-`NEXT_PUBLIC_API_URL` when it differs. `EMBEDDING_DIMENSIONS` must match the
-vector column created by the migration (1536 for the Gemini output dimension).
+```sh
+docker compose build
+docker compose up -d db redis
+docker compose run --rm --no-deps api alembic upgrade head
+docker compose up -d
+```
+
+Open http://localhost. The landing page is public; workspaces require Google sign-in. Existing demo workspaces require an explicit owner assignment described in the setup guide. The configured embedding dimensions must match the migrated vector column (1536 by default).
 
 ## Run with Docker
 
@@ -94,7 +86,7 @@ and includes only questions currently marked **APPROVED** with an answer.
 
 ## Stage 3 design
 
-Generation is an automation layer over the same immutable AnswerVersion and
+Generation is an automation layer over the same AnswerVersion and
 Citation model used by human review. An AgentRun performs a bounded research,
 draft, and verification sequence outside database transactions; one short
 transaction then persists an AGENT version, citation snapshots, current pointer,
@@ -104,9 +96,11 @@ and invoke work—the core orchestrator remains directly testable without them.
 
 ## Stage 2 design
 
-Answers are immutable `AnswerVersion` rows; the `Question` owns its review
+The application creates `AnswerVersion` rows for answer edits; the `Question` owns its review
 state. Evidence coverage is a separate field, and every `Citation` snapshots
-quoted text and provenance. This preserves historical evidence even after a
+quoted text and provenance. Citations can currently be added or removed, and
+questionnaire deletion removes history, so these records are not immutable
+audit logs. The snapshots preserve evidence when a
 knowledge document is removed and its chunks are deleted. Export is an action,
 not a questionnaire lifecycle state.
 
@@ -144,17 +138,15 @@ separate retention policy.
   dimensions requires re-embedding/migration work.
 - **Workspace-scoped retrieval:** the SQL join filters both workspace and
   `is_deleted = false` before top-k ranking, avoiding cross-company evidence.
-- **Synchronous ingestion:** easy to observe and test now; the service can move
-  unchanged behind a future worker when document volume makes HTTP processing
-  too slow.
+- **Asynchronous ingestion:** uploads create an ingestion run processed by the
+  `answerforge-ingestion` worker; the API and worker need shared storage.
 
 ## Limits today
 
 - Local filesystem storage
-- Synchronous ingestion
-- Dense semantic retrieval only
+- No measured retrieval or answer-quality benchmark
 - PDF/TXT/MD only; PDF OCR is not enabled
-- No authentication or multi-user collaboration
+- No per-user authentication or multi-user collaboration (the Compose demo has a shared ingress password)
 - No public-web browsing, autonomous approval, source-authority policy, or
   unbounded agent loops
 
@@ -165,3 +157,15 @@ and overlap, the critical removal lifecycle, questionnaire import, and the
 independent retrieval/end-to-end evaluation metrics. Add a PostgreSQL test
 database for API-level upload/retrieval and queued-worker integration tests
 when running this as CI.
+
+For a reproducible walkthrough and fictional sample data, see
+[docs/demo.md](docs/demo.md). The [evaluation guide](docs/evaluation.md)
+explains how to collect labels and report AI quality without inventing results.
+
+## Guided sample and demo video
+
+The home screen links to downloadable fictional sample files and walks visitors through the workflow. Set `NEXT_PUBLIC_DEMO_VIDEO_URL` to an HTTPS video URL or a file in `frontend/public` (for example `/demo.mp4`) before building the frontend. If unset, the screen displays a placeholder. Next.js public environment variables are embedded at build time; rebuild after changing it. See [docs/roadmap.md](docs/roadmap.md) for the planned security, AI evaluation, and UI work.
+
+## Protected demo access
+
+The Compose demo is protected by a shared-password gate at Caddy. Before starting it, generate credentials with the PowerShell script or follow the Linux/macOS instructions in [docs/demo.md](docs/demo.md). The generated credentials are private and ignored by Git. This protects the single demo ingress, but it does not implement per-user authentication or workspace authorization. Public use requires HTTPS and the deployment checks in the guide.
