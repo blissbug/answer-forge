@@ -99,6 +99,7 @@ services:
         NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-/api}"
         NEXT_PUBLIC_DEMO_VIDEO_URL: "${NEXT_PUBLIC_DEMO_VIDEO_URL:-}"
     restart: unless-stopped
+    command: ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
       INTERNAL_API_BASE_URL: http://api:8000
