@@ -491,15 +491,17 @@ def _sse_runs(request: Request, question_id: uuid.UUID | None = None, questionna
 
 
 @app.get("/questions/{question_id}/events")
-def stream_question_events(question_id: uuid.UUID, request: Request, db: Session = Depends(get_db)) -> StreamingResponse:
-    if not db.get(Question, question_id):
-        raise HTTPException(status_code=404, detail="Question not found.")
+def stream_question_events(question_id: uuid.UUID, request: Request) -> StreamingResponse:
+    with SessionLocal() as db:
+        if not db.get(Question, question_id):
+            raise HTTPException(status_code=404, detail="Question not found.")
     return _sse_runs(request, question_id=question_id)
 
 
 @app.get("/questionnaires/{questionnaire_id}/events")
-def stream_questionnaire_events(questionnaire_id: uuid.UUID, request: Request, db: Session = Depends(get_db)) -> StreamingResponse:
-    get_questionnaire_or_404(db, questionnaire_id)
+def stream_questionnaire_events(questionnaire_id: uuid.UUID, request: Request) -> StreamingResponse:
+    with SessionLocal() as db:
+        get_questionnaire_or_404(db, questionnaire_id)
     return _sse_runs(request, questionnaire_id=questionnaire_id)
 
 
@@ -598,8 +600,9 @@ def requeue_workspace_documents(workspace_id: uuid.UUID, db: Session = Depends(g
 
 
 @app.get("/workspaces/{workspace_id}/document-events")
-def stream_document_events(workspace_id: uuid.UUID, request: Request, db: Session = Depends(get_db)) -> StreamingResponse:
-    get_workspace_or_404(db, workspace_id)
+def stream_document_events(workspace_id: uuid.UUID, request: Request) -> StreamingResponse:
+    with SessionLocal() as db:
+        get_workspace_or_404(db, workspace_id)
 
     async def events():
         last_snapshot = ""
