@@ -4,13 +4,17 @@ import mimetypes
 import logging
 import tempfile
 import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from datetime import date
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, text
+from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -31,7 +35,27 @@ from app.services.queue import AgentQueue, IngestionQueue
 from app.telemetry import configure_telemetry, current_trace_id, span
 from sqlalchemy.exc import IntegrityError
 
-app = FastAPI(title="AnswerForge API", version="0.1.0")
+async def cleanup_loop():
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_expired)
+        except Exception:
+            logger.exception("Expired data cleanup failed")
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(cleanup_loop())
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+app = FastAPI(title="AnswerForge API", version="0.1.0", lifespan=lifespan)
 settings = get_settings()
 configure_telemetry(settings, app=app, engine=engine)
 logger = logging.getLogger(__name__)
@@ -70,6 +94,43 @@ async def protect_api(request: Request, call_next):
     finally:
         current_user_id.reset(marker)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+
+
+def cleanup_expired():
+    cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+    storage = get_storage()
+    with SessionLocal() as db:
+        db.execute(text("SELECT pg_advisory_xact_lock(17293843)"))
+        for questionnaire in db.scalars(select(Questionnaire).where(Questionnaire.created_at < cutoff)).all():
+            storage.delete(questionnaire.storage_path)
+            db.delete(questionnaire)
+        db.flush()
+        for document in db.scalars(select(Document).where(Document.created_at < cutoff)).all():
+            db.execute(delete(Citation).where(Citation.document_id == document.id))
+            storage.delete(document.storage_path)
+            db.delete(document)
+        db.commit()
+    previews = get_settings().storage_path / "previews"
+    if previews.exists():
+        for path in previews.rglob("*"):
+            if path.is_file() and path.stat().st_mtime < cutoff.timestamp():
+                path.unlink(missing_ok=True)
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    if request.url.path == "/health" or request.method == "OPTIONS":
+        return await call_next(request)
+    client = request.client.host if request.client else "unknown"
+    try:
+        redis = Redis.from_url(get_settings().redis_url, socket_connect_timeout=1, socket_timeout=1)
+        key = f"answerforge:rate:{client}:{int(datetime.now(timezone.utc).timestamp()) // 60}"
+        count = redis.eval("local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('EXPIRE', KEYS[1], 120) end; return n", 1, key)
+        if count > get_settings().rate_limit_per_minute:
+            return JSONResponse({"detail": "Too many requests. Please try again shortly."}, status_code=429, headers={"Retry-After": "60"})
+    except RedisError:
+        return JSONResponse({"detail": "Rate limiter unavailable. Please try again shortly."}, status_code=503)
+    return await call_next(request)
 
 SUPPORTED_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
 
@@ -461,6 +522,10 @@ async def upload_document(workspace_id: uuid.UUID, file: UploadFile = File(...),
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     if len(body) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File exceeds the {get_settings().max_upload_size_mb} MB upload limit.")
+
+    db.execute(text("SELECT pg_advisory_xact_lock(17293842)"))
+    if db.scalar(select(func.count()).select_from(Document)) >= get_settings().max_documents:
+        raise HTTPException(status_code=507, detail="Disk is full for now. Please try again later.")
 
     temporary_path: Path | None = None
     try:

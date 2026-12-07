@@ -3,9 +3,16 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
 
 import app.auth as auth
 import app.main as main
+
+
+@pytest.fixture(autouse=True)
+def allow_requests(monkeypatch):
+    monkeypatch.setattr(main.Redis, "from_url", lambda *args, **kwargs: SimpleNamespace(eval=lambda *args: 1))
+    monkeypatch.setattr(main, "cleanup_expired", lambda: None)
 
 
 class FakeDB:

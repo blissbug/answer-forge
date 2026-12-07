@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://answerforge:answerforge@localhost:5432/answerforge"
     storage_path: Path = Path("./storage")
     max_upload_size_mb: int = 20
+    max_documents: int = 100
+    rate_limit_per_minute: int = 120
     embedding_api_key: str | None = None
     gemini_api_key: str | None = None
     embedding_model: str = "gemini-embedding-2"

@@ -113,8 +113,16 @@ stops appearing in retrieval; repeat removal requests are safe.
 
 This split is intentional: a later `Citation` can retain a snapshot of its
 quoted text/page/section and continue naming a removed source even after its
-chunk is gone. A future, explicit permanent-source deletion can apply a
-separate retention policy.
+chunk is gone. One day after creation, the automatic cleanup permanently deletes
+the document, its original file, and its citations. Questionnaires and their
+questions, answers, and original files are also permanently deleted one day
+after creation. Cleanup runs every minute while the API is running.
+
+Uploads default to 20 MB per file and 100 documents across the installation;
+configure these with `MAX_UPLOAD_SIZE_MB` and `MAX_DOCUMENTS`. Requests default
+to 120 per client address per minute (`RATE_LIMIT_PER_MINUTE`); Redis must be
+available. Deployments behind a proxy must configure trusted proxy addresses so
+the API receives the real client address.
 
 ## Important design decisions
 
