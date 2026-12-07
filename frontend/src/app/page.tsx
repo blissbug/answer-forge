@@ -80,11 +80,12 @@ export default function Home() {
   useEffect(() => {
     if (!workspace) return;
     const stream = new EventSource(`${apiUrl}/workspaces/${workspace.id}/document-events`);
-    const refresh = () => { void refreshDocuments(workspace.id, filter); };
+    let timer: number | undefined;
+    const refresh = () => { window.clearTimeout(timer); timer = window.setTimeout(() => { void refreshDocuments(workspace.id, filter); }, 250); };
     stream.addEventListener("document.phase", refresh);
     stream.addEventListener("document.ready", refresh);
     stream.addEventListener("document.failed", refresh);
-    return () => stream.close();
+    return () => { window.clearTimeout(timer); stream.close(); };
   }, [workspace?.id, filter]);
   useEffect(() => { if (!selected || selected.is_deleted) { setPages([]); setChunks([]); return; } if (tab === "content") request<Page[]>(`/documents/${selected.id}/content`).then(setPages).catch((reason) => setError(reason.message)); if (tab === "chunks") request<Chunk[]>(`/documents/${selected.id}/chunks`).then(setChunks).catch((reason) => setError(reason.message)); }, [selected?.id, selected?.is_deleted, tab]);
   const activeDocs = useMemo(() => documents.filter((document) => !document.is_deleted), [documents]);

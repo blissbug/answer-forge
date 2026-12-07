@@ -228,3 +228,6 @@ body { background:#f8f7f5; color:#242231; }
 .account-control { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 20px; color:#756c83; font-size:12px; }
 .account-control span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .account-control button { flex:none; border:0; background:transparent; color:#6f4cb4; padding:4px; font-size:12px; cursor:pointer; }
+
+.review-navigation { display:flex; gap:8px; margin-right:auto; }
+@media(max-width:600px) { .review-navigation { flex-basis:100%; } .review-navigation .action-hint { flex:1; } }

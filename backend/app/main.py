@@ -457,7 +457,7 @@ def _run_payload(run: AgentRun) -> dict:
 
 def _sse_runs(request: Request, question_id: uuid.UUID | None = None, questionnaire_id: uuid.UUID | None = None) -> StreamingResponse:
     async def events():
-        last_snapshot = ""
+        last_snapshot: dict[str, str] = {}
         heartbeat_at = 0
         while not await request.is_disconnected():
             with SessionLocal() as stream_db:
@@ -476,9 +476,11 @@ def _sse_runs(request: Request, question_id: uuid.UUID | None = None, questionna
                     statement = statement.join(Question).where(Question.questionnaire_id == questionnaire_id)
                 runs = list(stream_db.scalars(statement))
                 payload = [_run_payload(run) for run in runs]
-            snapshot = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+            snapshot = {run["id"]: json.dumps(run, separators=(",", ":"), sort_keys=True) for run in payload}
             if snapshot != last_snapshot:
                 for run in payload:
+                    if snapshot[run["id"]] == last_snapshot.get(run["id"]):
+                        continue
                     event = "run.completed" if run["status"] == "SUCCEEDED" else "run.failed" if run["status"] == "FAILED" else "run.phase"
                     yield f"event: {event}\nid: {run['id']}:{run['updated_at']}\ndata: {json.dumps(run, separators=(',', ':'))}\n\n"
                 last_snapshot = snapshot
@@ -605,7 +607,7 @@ def stream_document_events(workspace_id: uuid.UUID, request: Request) -> Streami
         get_workspace_or_404(db, workspace_id)
 
     async def events():
-        last_snapshot = ""
+        last_snapshot: dict[str, str] = {}
         heartbeat_at = 0
         while not await request.is_disconnected():
             with SessionLocal() as stream_db:
@@ -613,9 +615,11 @@ def stream_document_events(workspace_id: uuid.UUID, request: Request) -> Streami
                     break
                 runs = list(stream_db.scalars(select(IngestionRun).join(Document).where(Document.workspace_id == workspace_id).order_by(IngestionRun.updated_at, IngestionRun.created_at)))
                 payload = [IngestionRunRead.model_validate(run).model_dump(mode="json") for run in runs]
-            snapshot = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+            snapshot = {run["id"]: json.dumps(run, separators=(",", ":"), sort_keys=True) for run in payload}
             if snapshot != last_snapshot:
                 for run in payload:
+                    if snapshot[run["id"]] == last_snapshot.get(run["id"]):
+                        continue
                     event = "document.ready" if run["status"] == "SUCCEEDED" else "document.failed" if run["status"] == "FAILED" else "document.phase"
                     yield f"event: {event}\nid: {run['id']}:{run['updated_at']}\ndata: {json.dumps(run, separators=(',', ':'))}\n\n"
                 last_snapshot = snapshot

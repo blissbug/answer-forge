@@ -148,16 +148,17 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
   useEffect(() => { void refresh(); }, [questionnaire.id]);
   useEffect(() => {
     const stream = new EventSource(`${apiUrl}/questionnaires/${questionnaire.id}/events`);
-    const update = () => { void refresh(); };
+    let timer: number | undefined;
+    const update = () => { window.clearTimeout(timer); timer = window.setTimeout(() => { void refresh(); }, 250); };
     stream.addEventListener("run.phase", update);
     stream.addEventListener("run.completed", update);
     stream.addEventListener("run.failed", update);
-    return () => stream.close();
+    return () => { window.clearTimeout(timer); stream.close(); };
   }, [questionnaire.id]);
   const hasActiveQuestions = questions.some((question) => question.workflow_status === "QUEUED" || question.workflow_status === "PROCESSING");
   useEffect(() => {
     if (!hasActiveQuestions) return;
-    const timer = window.setInterval(() => { void refresh(); }, 3000);
+    const timer = window.setInterval(() => { void refresh(); }, 10000);
     return () => window.clearInterval(timer);
   }, [questionnaire.id, hasActiveQuestions]);
 
@@ -195,6 +196,7 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
   const progress = total ? Math.round((completed / total) * 100) : 0;
   const reviewable = questions.filter((question) => Boolean(question.current_answer_version_id));
   const selected = questions.find((question) => question.id === selectedQuestionId) ?? null;
+  const selectedIndex = questions.findIndex((question) => question.id === selectedQuestionId);
 
   return <main className="questionnaire-overview">
     <button className="back-link" onClick={onBack}>← Knowledge Base</button>
@@ -221,7 +223,7 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
         <span>{question.position}</span><strong>{question.question_text}</strong><div className={styles.questionState}><em className={`${styles.statusLabel} ${styles[`status${question.workflow_status.replaceAll("_", "")}`] ?? ""}`}>{readable(question.workflow_status)}</em>{question.current_answer_evidence_status === "MISSING" && <span className={styles.missingEvidenceIcon} title="No supported evidence found" aria-label="No supported evidence found">!</span>}</div>
       </button>)}
     </div>
-    {selected && <QuestionReview question={selected} workspaceId={questionnaire.workspace_id} questionnaireTitle={questionnaire.title} questionCount={questions.length} onClose={() => { setSelectedQuestionId(null); void refresh(); }} onViewSource={onViewSource} onChanged={refresh} onDecision={async (resolvedQuestionId) => {
+    {selected && <QuestionReview key={selected.id} question={selected} workspaceId={questionnaire.workspace_id} questionnaireTitle={questionnaire.title} questionCount={questions.length} hasPrevious={selectedIndex > 0} hasNext={selectedIndex < questions.length - 1} onPrevious={() => setSelectedQuestionId(questions[selectedIndex - 1].id)} onNext={() => setSelectedQuestionId(questions[selectedIndex + 1].id)} onClose={() => { setSelectedQuestionId(null); void refresh(); }} onViewSource={onViewSource} onChanged={refresh} onDecision={async (resolvedQuestionId) => {
       const nextQuestions = await refresh();
       const currentIndex = nextQuestions.findIndex((item) => item.id === resolvedQuestionId);
       const unresolved = (item: Question) => !["APPROVED", "REJECTED", "NOT_APPLICABLE"].includes(item.workflow_status);
@@ -231,11 +233,15 @@ export function QuestionnairePanel({ questionnaire, onBack, onQuestionnaireUpdat
   </main>;
 }
 
-function QuestionReview({ question, workspaceId, questionnaireTitle, questionCount, onClose, onViewSource, onChanged, onDecision }: {
+function QuestionReview({ question, workspaceId, questionnaireTitle, questionCount, hasPrevious, hasNext, onPrevious, onNext, onClose, onViewSource, onChanged, onDecision }: {
   question: Question;
   workspaceId: string;
   questionnaireTitle: string;
   questionCount: number;
+  hasPrevious: boolean;
+  hasNext: boolean;
+  onPrevious: () => void;
+  onNext: () => void;
   onClose: () => void;
   onViewSource: (documentId: string) => void;
   onChanged: () => Promise<Question[]>;
@@ -353,7 +359,7 @@ function QuestionReview({ question, workspaceId, questionnaireTitle, questionCou
       <section className={styles.answerSection}><div className="review-label">Answer</div>
         {activeRun && <p className="agent-state"><span className="status-dot status-dot-processing" /> {activeRun.phase === "QUEUED" ? "AnswerForge has queued this answer." : `AnswerForge is ${readable(activeRun.phase).toLowerCase()}.`}{activeRun.status === "QUEUED" && <button className={styles.regenerateButton} onClick={() => void retryQueued()} disabled={busy} title={busy ? "An action is in progress" : undefined}>Retry queue</button>}</p>}
         {answer && <p className={styles.answerMeta}>{answer.origin === "AGENT" ? "Generated by AnswerForge" : answer.origin === "EDITED" ? "Edited by human" : answer.origin === "MANUAL" ? "Written by human" : "Imported answer"} · v{answer.version_number}</p>}
-        {editing ? <><textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={8} /><button className={styles.saveButton} onClick={() => void save()} disabled={busy || !draft.trim()} title={busy ? "Saving your answer" : !draft.trim() ? "Write an answer before saving" : undefined}>Save revision</button></> : answer ? <><p className="answer-copy">{answer.answer_text}</p><div className="inline-actions"><button className={styles.editButton} onClick={() => setEditing(true)}>Edit answer</button><button className={styles.regenerateButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Regenerate</button></div></> : <div className="inline-actions"><button className={styles.generateAnswerButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Generate answer</button><button className={styles.editButton} onClick={() => setEditing(true)}>Write answer</button></div>}
+        {editing ? <><textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={8} /><div className="inline-actions"><button className={styles.saveButton} onClick={() => void save()} disabled={busy || !draft.trim()} title={busy ? "Saving your answer" : !draft.trim() ? "Write an answer before saving" : undefined}>Save revision</button><button className={styles.editButton} onClick={() => { setDraft(answer?.answer_text ?? ""); setEditing(false); }} disabled={busy} title={busy ? "An action is in progress" : undefined}>Cancel</button></div></> : answer ? <><p className="answer-copy">{answer.answer_text}</p><div className="inline-actions"><button className={styles.editButton} onClick={() => setEditing(true)}>Edit answer</button><button className={styles.regenerateButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Regenerate</button></div></> : <div className="inline-actions"><button className={styles.generateAnswerButton} onClick={() => void regenerate()} disabled={busy || Boolean(activeRun)} title={busy ? "An action is in progress" : activeRun ? "An answer is already being generated" : undefined}>Generate answer</button><button className={styles.editButton} onClick={() => setEditing(true)}>Write answer</button></div>}
       </section>
       <section className={`evidence-panel ${styles.evidenceSection}`}><div className={styles.evidenceHeading}><div><div className="review-label">Evidence <span className={styles.evidenceCount}>· {answer?.evidence_status ?? "Not yet available"} · {citations.length} source{citations.length === 1 ? "" : "s"}</span></div><p>Sources are stored as snapshots, so they remain readable even if knowledge is later removed.</p></div>{answer && <button className={styles.attachButton} onClick={() => setEvidenceOpen((open) => !open)}>{evidenceOpen ? "Close" : "+ Find evidence"}</button>}</div>
                 {evidenceOpen && <div className={styles.evidenceSearch}><div className={styles.searchTitle}>Find supporting company evidence</div><label>Search company knowledge<input value={evidenceQuery} onChange={(event) => setEvidenceQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchEvidence(); }} placeholder="Start typing a document or topic…" /></label><button className={styles.searchAction} onClick={() => void searchEvidence()} disabled={evidenceBusy || evidenceQuery.trim().length < 2} title={evidenceBusy ? "Searching knowledge" : evidenceQuery.trim().length < 2 ? "Enter at least two characters" : undefined}>Search</button>{documentSuggestions.length > 0 && <div className={styles.suggestions}>{documentSuggestions.map((document) => <button key={document.id} className={styles.suggestion} onClick={() => setEvidenceQuery(document.filename)}><span>Document</span>{document.filename}</button>)}</div>}<p className={styles.searchHint}>{evidenceQuery.trim().length < 2 ? "Type at least two characters for document suggestions and search." : evidenceBusy ? "Searching knowledge…" : "Select a passage, then add it as evidence."}</p>{evidenceResults.length > 0 && <div className={styles.resultPicker}>{evidenceResults.map((result) => <button key={result.chunk_id} className={result.chunk_id === selectedEvidence?.chunk_id ? styles.selectedResult : styles.resultOption} onClick={() => setSelectedEvidence(result)}><span><strong>{result.filename}</strong> · Page {String(result.metadata.page_number ?? "—")}</span><p>{result.content}</p></button>)}</div>}<div className={styles.searchActions}><button className={styles.cancelEvidenceButton} onClick={() => { setEvidenceOpen(false); setSelectedEvidence(null); }}>Cancel</button>{selectedEvidence && <button className={styles.addEvidenceButton} onClick={() => void attachEvidence(selectedEvidence)} disabled={evidenceBusy} title={evidenceBusy ? "Adding evidence" : undefined}>Add evidence</button>}</div></div>}
@@ -362,6 +368,6 @@ function QuestionReview({ question, workspaceId, questionnaireTitle, questionCou
       {runs[0] && <section><div className="review-label">Generation details</div><p className="muted">Latest run: {readable(runs[0].status)} · {runs[0].retrieval_rounds} retrieval round{runs[0].retrieval_rounds === 1 ? "" : "s"}{runs[0].latency_ms ? ` · ${(runs[0].latency_ms / 1000).toFixed(1)}s` : ""}</p>{runs[0].error_message && <p className="agent-error">{runs[0].error_message}</p>}</section>}
       {message && <p className="agent-message" role="status">{message}</p>}
     </main>
-    <footer><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : undefined}><button className={styles.reviewNeutralButton} onClick={() => void action("not-applicable")} disabled={busy}>Not applicable</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewRejectButton} onClick={() => void action("reject")} disabled={busy || !answer}>Reject</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewApproveButton} onClick={() => void action("approve")} disabled={busy || !answer}>Approve →</button></span></footer>
+    <footer><div className="review-navigation"><span className="action-hint" tabIndex={busy || editing || !hasPrevious ? 0 : undefined} title={busy ? "An action is in progress" : editing ? "Save your answer before navigating" : !hasPrevious ? "This is the first question" : undefined}><button className={styles.reviewNeutralButton} onClick={onPrevious} disabled={busy || editing || !hasPrevious} aria-label="Previous question">← Previous</button></span><span className="action-hint" tabIndex={busy || editing || !hasNext ? 0 : undefined} title={busy ? "An action is in progress" : editing ? "Save your answer before navigating" : !hasNext ? "This is the last question" : undefined}><button className={styles.reviewNeutralButton} onClick={onNext} disabled={busy || editing || !hasNext} aria-label="Next question">Next →</button></span></div><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : undefined}><button className={styles.reviewNeutralButton} onClick={() => void action("not-applicable")} disabled={busy}>Not applicable</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewRejectButton} onClick={() => void action("reject")} disabled={busy || !answer}>Reject</button></span><span className="action-hint" tabIndex={busy || !answer ? 0 : undefined} title={busy ? "An action is in progress" : !answer ? "Create or generate an answer first" : undefined}><button className={styles.reviewApproveButton} onClick={() => void action("approve")} disabled={busy || !answer}>Approve →</button></span></footer>
   </section></div>, document.body);
 }
