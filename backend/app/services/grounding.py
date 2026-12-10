@@ -21,6 +21,8 @@ def verified_citations(
     if (
         not answer.strip()
         or not verification.supported
+        or not verification.answers_question
+        or verification.missing_information
         or verification.evidence_status not in {EvidenceStatus.STRONG, EvidenceStatus.PARTIAL}
         or verification.unsupported_claims
         or verification.conflicts

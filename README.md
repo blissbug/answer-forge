@@ -37,7 +37,45 @@ Upload → Parse → Chunk → Embed → Store → Search
 ```
 
 The frontend is in `frontend/`; the FastAPI application, Alembic migration, and
-tests are in `backend/`. PostgreSQL uses `pgvector/pgvector:pg16` locally.
+tests are in `backend/`. The local PostgreSQL 16 image includes pgvector.
+
+The previous hybrid retrieval implementation is the working baseline. See [the
+retrieval comparison](docs/retrieval-benchmark.md) for experimental results and limitations.
+
+## Retrieval experiments and decisions
+
+The app uses bounded multi-step research: it retrieves company passages, assesses
+whether they answer the question, and can search again using a model-suggested
+query. The collected evidence feeds a draft, an independent verification step,
+and human review. The Gemini function-calling prototype was evaluated and removed;
+it is not part of the current answer path.
+
+We investigated identifier misses such as `506`: PostgreSQL's strict full-text
+query required all terms, while a verbose follow-up ranked the target poorly in
+vector search. The retained hybrid combines dense, full-text, exact-identifier
+and lower-weight relaxed keyword candidates using reciprocal-rank fusion (RRF).
+We also tested BM25 with RRF, exact-ID matching and alternative weights. On a
+15-question fictional development set, the previous hybrid achieved recall@5
+0.967, MRR@5 0.933 and nDCG@5 0.925; the initial BM25 hybrid scored 0.833,
+0.833 and 0.816. A weighted BM25/ID variant recovered recall to 0.967 but
+its MRR and nDCG remained lower (0.883 and 0.887). We retained the prior hybrid.
+
+We compared the previous research loop against an experimental Gemini tool
+loop. In one paired 12-case development run, both answered 7/8 answerable
+questions and abstained on 4/4 missing/conflicting cases. In one separate
+12-case challenge run, both answered 8/8 and abstained on 4/4; mean elapsed
+times were 10.18 s for the previous loop and 11.73 s for tool calling. A
+long-document multi-hop run produced different outcomes when the two approaches
+retrieved different evidence; when given the same five chunks, both answered
+the original case and both abstained on an explicit contradiction in 3/3 runs.
+
+These are small, synthetic, developer-labeled experiments, not production
+accuracy claims. The challenge cases share an author with development, have
+now been used, and are not an independent held-out set. The timings include
+provider and network variability; answer and citation judgments are not
+independently reviewed. The edited development fixture has changed since some
+earlier runs. See [retrieval findings](docs/retrieval-benchmark.md) and
+[research comparisons](docs/research-comparison.md) for data and limitations.
 
 ## Run locally
 
@@ -152,9 +190,10 @@ the API receives the real client address.
 ## Limits today
 
 - Local filesystem storage
-- No measured retrieval or answer-quality benchmark
+- No representative, held-out retrieval or answer-quality benchmark
 - PDF/TXT/MD only; PDF OCR is not enabled
-- No per-user authentication or multi-user collaboration (the Compose demo has a shared ingress password)
+- Google sign-in and workspace access are available; multi-user collaboration
+  and a complete independent security audit remain unfinished
 - No public-web browsing, autonomous approval, source-authority policy, or
   unbounded agent loops
 
@@ -174,6 +213,8 @@ explains how to collect labels and report AI quality without inventing results.
 
 The home screen links to downloadable fictional sample files and walks visitors through the workflow. Set `NEXT_PUBLIC_DEMO_VIDEO_URL` to an HTTPS video URL or a file in `frontend/public` (for example `/demo.mp4`) before building the frontend. If unset, the screen displays a placeholder. Next.js public environment variables are embedded at build time; rebuild after changing it. See [docs/roadmap.md](docs/roadmap.md) for the planned security, AI evaluation, and UI work.
 
-## Protected demo access
+## Workspace access
 
-The Compose demo is protected by a shared-password gate at Caddy. Before starting it, generate credentials with the PowerShell script or follow the Linux/macOS instructions in [docs/demo.md](docs/demo.md). The generated credentials are private and ignored by Git. This protects the single demo ingress, but it does not implement per-user authentication or workspace authorization. Public use requires HTTPS and the deployment checks in the guide.
+The landing page is public. Workspace access uses Google sign-in and the
+workspace authorization described in [docs/demo.md](docs/demo.md). Public use
+requires HTTPS and the deployment checks in that guide.

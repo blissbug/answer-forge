@@ -22,6 +22,12 @@ def test_unknown_id_invalidates_citation_set():
     assert select_citations([passage], [str(passage.chunk_id), str(uuid.uuid4())]) == []
 
 
+def test_supported_but_incomplete_answer_is_not_accepted():
+    passage = make_passage()
+    verification = VerificationResult(supported=True, answers_question=False, evidence_status=EvidenceStatus.STRONG, usable_citation_ids=[str(passage.chunk_id)], missing_information=["role and team"])
+    assert verified_citations("The contact is 506.", [passage], verification) == []
+
+
 @pytest.mark.parametrize("extra", [
     {"unsupported_claims": ["unverified statement"]},
     {"conflicts": ["inconsistent sources"]},
@@ -29,7 +35,7 @@ def test_unknown_id_invalidates_citation_set():
 def test_verifier_cannot_mark_inconsistent_result_as_supported(extra):
     passage = make_passage()
     verification = VerificationResult(
-        supported=True, evidence_status=EvidenceStatus.STRONG,
+        supported=True, answers_question=True, evidence_status=EvidenceStatus.STRONG,
         usable_citation_ids=[str(passage.chunk_id)], **extra,
     )
     assert verified_citations("An answer", [passage], verification) == []
@@ -58,7 +64,7 @@ def test_agent_persists_only_verified_citations(monkeypatch, valid):
         def generate_structured(self, _prompt, model):
             if model is DraftAnswer:
                 return DraftAnswer(answer="Encryption is enabled.", evidence_status=EvidenceStatus.STRONG, citation_chunk_ids=[str(passage.chunk_id)])
-            return VerificationResult(supported=True, evidence_status=EvidenceStatus.STRONG, usable_citation_ids=[str(passage.chunk_id) if valid else str(uuid.uuid4())])
+            return VerificationResult(supported=True, answers_question=True, evidence_status=EvidenceStatus.STRONG, usable_citation_ids=[str(passage.chunk_id) if valid else str(uuid.uuid4())])
 
     orchestrator = AgentOrchestrator(None, LLM(), max_rounds=1, top_k=5)
     monkeypatch.setattr(orchestrator, "research", lambda *_args: ([passage], True, []))

@@ -11,7 +11,7 @@ class FakeRetrieval:
         self.rounds = rounds
         self.calls: list[str] = []
 
-    def search(self, _db: object, _workspace_id: uuid.UUID, query: str, _top_k: int) -> list[SearchResult]:
+    def search(self, _db: object, workspace_id: uuid.UUID, query: str, top_k: int, document_id=None, filters=None) -> list[SearchResult]:
         self.calls.append(query)
         return self.rounds[min(len(self.calls) - 1, len(self.rounds) - 1)]
 
@@ -48,6 +48,7 @@ def test_research_is_bounded_and_deduplicates_chunks() -> None:
     assert [passage.chunk_id for passage in passages] == [first, second]
     assert retrieval.calls == ["How is customer data encrypted?", "encryption at rest"]
     assert len(trace) == 2
+    assert llm.calls == 2
 
 
 def test_research_returns_missing_without_calling_llm_when_no_passages() -> None:

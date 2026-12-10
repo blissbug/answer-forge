@@ -26,8 +26,10 @@ class DraftAnswer(BaseModel):
 
 class VerificationResult(BaseModel):
     supported: bool
+    answers_question: bool = False
     evidence_status: EvidenceStatus
     unsupported_claims: list[str] = []
+    missing_information: list[str] = []
     conflicts: list[str] = []
     usable_citation_ids: list[str] = []
 
