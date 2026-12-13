@@ -40,6 +40,20 @@ class RevisedAnswer(BaseModel):
     citation_chunk_ids: list[str]
 
 
+class ConflictClaim(BaseModel):
+    quote: str
+    citation_chunk_id: str
+
+
+class ConflictReport(BaseModel):
+    claims: list[ConflictClaim]
+
+
+class ConflictVerification(BaseModel):
+    supported: bool
+    contradictory: bool
+
+
 class LLMProvider(Protocol):
     def generate_structured(self, prompt: str, response_model: type[T]) -> T: ...
 

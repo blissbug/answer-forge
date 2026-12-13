@@ -29,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["httpx>=0.28", "pytest>=8.3", "pytest-asyncio>=0.25"]
+eval = ["ragas==0.4.4", "instructor[google-genai]"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,8 +1,10 @@
 import uuid
+from datetime import datetime, timezone
 
 from rq import get_current_job
 
 from app.config import get_settings
+from app.auth import has_membership
 from app.database import SessionLocal
 from app.models import AgentRun, AgentRunStatus, AgentRunPhase, IngestionRun, QuestionWorkflowStatus
 from app.services.agent import AgentOrchestrator
@@ -19,9 +21,8 @@ def process_agent_run(run_id: str, trace_context: dict[str, str] | None = None) 
     configure_telemetry(settings, service_name="answerforge-agent-worker")
     with SessionLocal() as db:
         with span("agent.job", {"agent_run.id": run_id}, extract_trace_context(trace_context)):
-            orchestrator = AgentOrchestrator(RetrievalService(GeminiEmbeddingService(settings.gemini_api_key or settings.embedding_api_key, settings.embedding_model, settings.embedding_dimensions), settings.hybrid_retrieval_enabled, settings.retrieval_candidate_multiplier, settings.retrieval_candidate_minimum), GeminiLLMProvider(settings.generation_api_key, settings.llm_model), settings.max_retrieval_rounds, settings.agent_retrieval_top_k)
             pending = db.get(AgentRun, uuid.UUID(run_id))
-            if pending is None:
+            if pending is None or pending.status != AgentRunStatus.QUEUED:
                 return
             if pending.requested_by_id is None:
                 pending.status = AgentRunStatus.FAILED
@@ -30,6 +31,16 @@ def process_agent_run(run_id: str, trace_context: dict[str, str] | None = None) 
                 pending.question.workflow_status = QuestionWorkflowStatus.FAILED
                 db.commit()
                 return
+            if not has_membership(db, pending.requested_by_id, pending.question.questionnaire.workspace_id):
+                pending.status = AgentRunStatus.CANCELLED
+                pending.phase = AgentRunPhase.FAILED
+                pending.progress_message = "Generation cancelled"
+                pending.error_message = "Requester no longer has workspace access."
+                pending.completed_at = datetime.now(timezone.utc)
+                pending.question.workflow_status = QuestionWorkflowStatus.READY_FOR_REVIEW if pending.question.current_answer_version_id else QuestionWorkflowStatus.FAILED
+                db.commit()
+                return
+            orchestrator = AgentOrchestrator(RetrievalService(GeminiEmbeddingService(settings.gemini_api_key or settings.embedding_api_key, settings.embedding_model, settings.embedding_dimensions), settings.hybrid_retrieval_enabled, settings.retrieval_candidate_multiplier, settings.retrieval_candidate_minimum), GeminiLLMProvider(settings.generation_api_key, settings.llm_model), settings.max_retrieval_rounds, settings.agent_retrieval_top_k)
             run = orchestrator.process_run(db, uuid.UUID(run_id), pending.requested_by_id)
             if run and not run.trace_id:
                 run.trace_id = current_trace_id()
