@@ -60,3 +60,16 @@ def test_protected_resources_require_session_and_membership(monkeypatch):
         for kind in ("workspaces", "documents", "questionnaires", "questions", "answer-versions", "citations", "agent-runs"):
             assert client.get(f"/{kind}/{uuid4()}").status_code == 404
         assert client.post("/workspaces", json={"name": "test"}, headers={"origin": "https://attacker.example"}).status_code == 403
+
+
+def test_job_access_rejects_missing_requester_and_revoked_membership():
+    db = SimpleNamespace(scalar=lambda _statement: None)
+    with pytest.raises(auth.WorkspaceAccessRevoked, match="no authenticated requester"):
+        auth.require_workspace_access(db, None, uuid4())
+    with pytest.raises(auth.WorkspaceAccessRevoked, match="no longer has workspace access"):
+        auth.require_workspace_access(db, uuid4(), uuid4(), lock=True)
+
+
+def test_job_access_accepts_current_membership():
+    db = SimpleNamespace(scalar=lambda _statement: uuid4())
+    auth.require_workspace_access(db, uuid4(), uuid4(), lock=True)

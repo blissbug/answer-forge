@@ -542,7 +542,7 @@ async def upload_document(workspace_id: uuid.UUID, file: UploadFile = File(...),
             temporary_path.unlink(missing_ok=True)
 
     document = Document(workspace_id=workspace_id, filename=filename, storage_path=storage_path, notes=notes.strip() or None if notes else None, department=department.strip() or None if department else None, document_type=document_type.strip() or None if document_type else None, effective_date=effective_date, document_metadata={"mime_type": mime_type, "size_bytes": len(body)})
-    run = IngestionRun(document=document, status=IngestionRunStatus.QUEUED, trace_id=current_trace_id())
+    run = IngestionRun(document=document, requested_by_id=current_user_id.get(), status=IngestionRunStatus.QUEUED, trace_id=current_trace_id())
     db.add_all([document, run])
     db.commit()
     try:
@@ -585,7 +585,7 @@ def requeue_workspace_documents(workspace_id: uuid.UUID, db: Session = Depends(g
     for document in replaceable:
         prior = latest[document.id]
         prior.status = IngestionRunStatus.CANCELLED
-        db.add(IngestionRun(document_id=document.id, status=IngestionRunStatus.QUEUED, attempt=prior.attempt + 1, trace_id=current_trace_id()))
+        db.add(IngestionRun(document_id=document.id, requested_by_id=current_user_id.get(), status=IngestionRunStatus.QUEUED, attempt=prior.attempt + 1, trace_id=current_trace_id()))
         document.status = DocumentStatus.UPLOADED
         document.document_metadata = {**document.document_metadata, "processing_error": None}
     db.commit()
@@ -658,7 +658,7 @@ def retry_ingestion(document_id: uuid.UUID, db: Session = Depends(get_db), queue
     if active:
         return active
     prior_attempt = db.scalar(select(IngestionRun.attempt).where(IngestionRun.document_id == document_id).order_by(IngestionRun.attempt.desc()).limit(1)) or 0
-    run = IngestionRun(document_id=document_id, status=IngestionRunStatus.QUEUED, attempt=prior_attempt + 1, trace_id=current_trace_id())
+    run = IngestionRun(document_id=document_id, requested_by_id=current_user_id.get(), status=IngestionRunStatus.QUEUED, attempt=prior_attempt + 1, trace_id=current_trace_id())
     document.status = DocumentStatus.UPLOADED
     db.add(run)
     db.commit()

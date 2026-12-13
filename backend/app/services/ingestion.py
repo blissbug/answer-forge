@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from app.auth import require_workspace_access
 from app.config import Settings
 from app.models import Document, DocumentChunk, DocumentPage, DocumentStatus, IngestionPhase, IngestionRun, IngestionRunStatus
 from app.services.chunking import chunk_pages
@@ -49,6 +50,7 @@ class IngestionService:
             db.commit()
         run.phase = IngestionPhase.PERSISTING
         db.commit()
+        require_workspace_access(db, run.requested_by_id, document.workspace_id, lock=True)
         db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
         db.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
         db.add_all([DocumentPage(document_id=document.id, page_number=page.page_number, content=page.content, page_metadata=page.metadata) for page in pages])

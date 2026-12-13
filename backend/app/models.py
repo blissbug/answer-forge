@@ -209,6 +209,7 @@ class IngestionRun(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), nullable=False, index=True)
+    requested_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     status: Mapped[IngestionRunStatus] = mapped_column(Enum(IngestionRunStatus), nullable=False, default=IngestionRunStatus.QUEUED, index=True)
     phase: Mapped[IngestionPhase] = mapped_column(Enum(IngestionPhase), nullable=False, default=IngestionPhase.QUEUED)
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

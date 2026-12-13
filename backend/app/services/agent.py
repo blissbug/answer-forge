@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.auth import WorkspaceAccessRevoked, require_workspace_access
 from app.models import AgentRun, AgentRunPhase, AgentRunStatus, AnswerOrigin, Citation, EvidenceStatus, Question, QuestionWorkflowStatus
 from app.schemas import SearchResult
 from app.services.grounding import MISSING_ANSWER, report_conflict, select_citations, verified_citations
@@ -117,14 +118,18 @@ class AgentOrchestrator:
                 question = db.scalar(select(Question).where(Question.id == run.question_id).with_for_update())
                 if question is None:
                     return run
-                run.status = AgentRunStatus.FAILED
+                if run.status != AgentRunStatus.RUNNING:
+                    return run
+                revoked = isinstance(error, WorkspaceAccessRevoked)
+                run.status = AgentRunStatus.CANCELLED if revoked else AgentRunStatus.FAILED
                 run.phase = AgentRunPhase.FAILED
-                run.progress_message = "Generation failed"
+                run.progress_message = "Generation cancelled" if revoked else "Generation failed"
                 run.error_type = type(error).__name__
                 run.error_message = str(error)[:1000]
                 run.completed_at = datetime.now(timezone.utc)
                 question.workflow_status = QuestionWorkflowStatus.READY_FOR_REVIEW if question.current_answer_version_id else QuestionWorkflowStatus.FAILED
-            logger.exception("agent_run_failed", extra={"agent_run_id": str(run_id), "error_type": type(error).__name__})
+            if not isinstance(error, WorkspaceAccessRevoked):
+                logger.exception("agent_run_failed", extra={"agent_run_id": str(run_id), "error_type": type(error).__name__})
             return run
 
     def _persist(self, db: Session, run: AgentRun, question: Question, answer: str, evidence: EvidenceStatus, passages: list[SearchResult], user_id: uuid.UUID, trace_rounds: list[dict], started: float) -> AgentRun:
@@ -136,6 +141,7 @@ class AgentOrchestrator:
                 raise RuntimeError("Agent run or question disappeared before result persistence.")
             if locked_run.status != AgentRunStatus.RUNNING:
                 return locked_run
+            require_workspace_access(db, user_id, locked_question.questionnaire.workspace_id, lock=True)
             locked_run.phase = AgentRunPhase.PERSISTING
             locked_run.progress_message = "Saving answer"
             version = create_version(db, locked_question, answer, evidence, AnswerOrigin.AGENT, user_id)

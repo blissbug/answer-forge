@@ -160,6 +160,20 @@ def has_membership(db, user_id, workspace_id):
     return bool(db.scalar(select(WorkspaceMembership.id).where(WorkspaceMembership.user_id == user_id, WorkspaceMembership.workspace_id == workspace_id)))
 
 
+class WorkspaceAccessRevoked(Exception):
+    pass
+
+
+def require_workspace_access(db, user_id, workspace_id, *, lock=False):
+    if user_id is None:
+        raise WorkspaceAccessRevoked("Job has no authenticated requester; please retry.")
+    statement = select(WorkspaceMembership.id).where(WorkspaceMembership.user_id == user_id, WorkspaceMembership.workspace_id == workspace_id)
+    if lock:
+        statement = statement.with_for_update()
+    if not db.scalar(statement):
+        raise WorkspaceAccessRevoked("Requester no longer has workspace access.")
+
+
 def stream_authorized(request, db, workspace_id):
     session = session_for(db, request.cookies.get(SESSION_COOKIE))
     return bool(session and session.user_id == request.state.user_id and has_membership(db, session.user_id, workspace_id))
