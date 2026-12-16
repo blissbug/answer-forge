@@ -92,9 +92,13 @@ jobs:
           docker compose up -d --wait db redis
           docker compose run --rm -T --no-deps api alembic upgrade head </dev/null
           docker compose up -d --wait </dev/null
+          docker compose up -d --wait --no-deps --force-recreate caddy </dev/null
           running_api_image=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q api)")
           built_api_image=$(docker image inspect -f '{{.Id}}' answerforge-api)
           test "$running_api_image" = "$built_api_image" || { echo 'The API container is not using the newly built image.'; exit 1; }
+          host_caddy_hash=$(sha256sum caddy/Caddyfile | cut -d ' ' -f 1)
+          mounted_caddy_hash=$(docker compose exec -T caddy sha256sum /etc/caddy/Caddyfile </dev/null | cut -d ' ' -f 1)
+          test "$host_caddy_hash" = "$mounted_caddy_hash" || { echo 'Caddy is not using the current configuration file.'; exit 1; }
           docker compose ps </dev/null
           REMOTE
           status=$(curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-connrefused --max-time 10 --output /dev/null --write-out '%{http_code}' "$HEALTH_URL")
