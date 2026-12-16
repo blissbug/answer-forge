@@ -19,12 +19,14 @@ dependencies = [
   "pgvector>=0.3",
   "psycopg[binary]>=3.2",
   "pydantic-settings>=2.7",
+  "PyJWT[crypto]>=2.10,<3",
   "redis>=5.2",
   "rq>=2.0",
   "pypdf>=5.1",
   "python-multipart>=0.0.20",
   "sqlalchemy>=2.0",
   "uvicorn[standard]>=0.34",
+  "mcp[cli]==2.3.0",
 ]
 
 [project.optional-dependencies]

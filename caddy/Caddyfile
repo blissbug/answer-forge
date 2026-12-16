@@ -1,6 +1,13 @@
 # Caddy is the only host-published service. Set CADDY_SITE to a real domain
 # and publish 80/443 when deploying; localhost uses HTTP only for local use.
 {$CADDY_SITE:http://localhost} {
+    @mcp path /mcp /.well-known/oauth-protected-resource/mcp
+    handle @mcp {
+        reverse_proxy api:8000 {
+            flush_interval -1
+        }
+    }
+
     handle_path /api/* {
         reverse_proxy api:8000 {
             flush_interval -1

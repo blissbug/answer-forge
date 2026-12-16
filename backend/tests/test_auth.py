@@ -62,6 +62,16 @@ def test_protected_resources_require_session_and_membership(monkeypatch):
         assert client.post("/workspaces", json={"name": "test"}, headers={"origin": "https://attacker.example"}).status_code == 403
 
 
+def test_expired_mcp_link_session_returns_to_app(monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", FakeDB)
+    monkeypatch.setattr(main, "session_for", lambda db, token: None)
+    with TestClient(main.app) as client:
+        for method, path in (("post", "/auth/auth0/start"), ("get", "/auth/auth0/callback?code=secret&state=secret")):
+            response = getattr(client, method)(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/?enter=1&mcp=error"
+
+
 def test_job_access_rejects_missing_requester_and_revoked_membership():
     db = SimpleNamespace(scalar=lambda _statement: None)
     with pytest.raises(auth.WorkspaceAccessRevoked, match="no authenticated requester"):

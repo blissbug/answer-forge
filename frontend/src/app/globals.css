@@ -228,6 +228,12 @@ body { background:#f8f7f5; color:#242231; }
 .account-control { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 20px; color:#756c83; font-size:12px; }
 .account-control span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .account-control button { flex:none; border:0; background:transparent; color:#6f4cb4; padding:4px; font-size:12px; cursor:pointer; }
+.mcp-connect { margin:-10px 0 18px; }
+.mcp-connect button { display:flex; justify-content:space-between; width:100%; padding:10px 12px; border:1px solid #e1d7ef; border-radius:10px; background:#f8f4fc; color:#60439a; font-size:12px; font-weight:700; cursor:pointer; }
+.mcp-connect button:hover { background:#efe7fa; }
+.mcp-connect button:focus-visible { outline:2px solid #7652bc; outline-offset:2px; }
+.mcp-linked { display:flex; align-items:center; gap:8px; margin:-10px 0 18px; padding:10px 12px; border:1px solid #dcebe2; border-radius:10px; background:#f3faf5; color:#356c4e; font-size:12px; font-weight:700; }
+.mcp-linked span { display:grid; place-items:center; width:17px; height:17px; border-radius:50%; background:#dcefe2; font-size:11px; }
 
 .review-navigation { display:flex; gap:8px; margin-right:auto; }
 @media(max-width:600px) { .review-navigation { flex-basis:100%; } .review-navigation .action-hint { flex:1; } }

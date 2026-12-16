@@ -4,17 +4,19 @@ import mimetypes
 import logging
 import tempfile
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy import delete, func, select, text
 from redis import Redis
 from redis.exceptions import RedisError
+from starlette.routing import Mount
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -47,12 +49,26 @@ async def cleanup_loop():
 @asynccontextmanager
 async def lifespan(_app):
     task = asyncio.create_task(cleanup_loop())
-    yield
-    task.cancel()
     try:
-        await task
-    except asyncio.CancelledError:
-        pass
+        async with AsyncExitStack() as stack:
+            _app.state.mcp_http = None
+            config = get_settings()
+            if config.auth0_domain and config.auth0_audience:
+                from mcp.server.transport_security import TransportSecuritySettings
+                from app.mcp_server import mcp
+
+                hosts = list({urlsplit(config.public_base_url).netloc, urlsplit(config.auth0_audience).netloc} - {""})
+                security = TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[config.public_base_url.rstrip("/")])
+                mcp_http = mcp.streamable_http_app(stateless_http=True, transport_security=security)
+                await stack.enter_async_context(mcp_http.router.lifespan_context(mcp_http))
+                _app.state.mcp_http = mcp_http
+            yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="AnswerForge API", version="0.1.0", lifespan=lifespan)
@@ -65,11 +81,13 @@ app.include_router(auth_router)
 @app.middleware("http")
 async def protect_api(request: Request, call_next):
     path = request.url.path
-    if path in {"/health", "/auth/status", "/auth/google/start", "/auth/google/callback"}:
+    if path in {"/health", "/auth/status", "/auth/google/start", "/auth/google/callback", "/mcp", "/.well-known/oauth-protected-resource/mcp"}:
         return await call_next(request)
     with SessionLocal() as db:
         session = session_for(db, request.cookies.get("answerforge_session"))
         if session is None:
+            if path in {"/auth/auth0/start", "/auth/auth0/callback"}:
+                return RedirectResponse("/?enter=1&mcp=error", status_code=303)
             return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
         user_id = session.user_id
         request.state.user_id = user_id
@@ -733,3 +751,14 @@ def ask_knowledge(workspace_id: uuid.UUID, payload: KnowledgeAskRequest, db: Ses
     except Exception as error:
         logger.exception("knowledge_ask_failed", extra={"workspace_id": str(workspace_id), "error_type": type(error).__name__})
         raise HTTPException(status_code=502, detail="Knowledge provider failed to complete this request. Try again.") from error
+
+
+async def mcp_dispatch(scope, receive, send):
+    mcp_http = getattr(app.state, "mcp_http", None)
+    if mcp_http is None:
+        await JSONResponse({"detail": "MCP is not configured."}, status_code=404)(scope, receive, send)
+        return
+    await mcp_http(scope, receive, send)
+
+
+app.router.routes.append(Mount("/", app=mcp_dispatch))

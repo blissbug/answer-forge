@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "answerforge-api"
     otel_exporter_otlp_endpoint: str | None = None
+    auth0_domain: str = ""
+    auth0_audience: str = ""
+    auth0_link_client_id: str | None = None
+    auth0_link_client_secret: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
