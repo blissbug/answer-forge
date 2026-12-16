@@ -90,9 +90,12 @@ jobs:
           docker compose config --quiet
           docker compose build api worker ingestion-worker frontend
           docker compose up -d --wait db redis
-          docker compose run --rm api alembic upgrade head
-          docker compose up -d
-          docker compose ps
+          docker compose run --rm -T --no-deps api alembic upgrade head </dev/null
+          docker compose up -d --wait </dev/null
+          running_api_image=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q api)")
+          built_api_image=$(docker image inspect -f '{{.Id}}' answerforge-api)
+          test "$running_api_image" = "$built_api_image" || { echo 'The API container is not using the newly built image.'; exit 1; }
+          docker compose ps </dev/null
           REMOTE
           status=$(curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-connrefused --max-time 10 --output /dev/null --write-out '%{http_code}' "$HEALTH_URL")
           test "$status" = 200 || { echo "Public health check returned HTTP $status"; exit 1; }
