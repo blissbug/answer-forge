@@ -93,9 +93,11 @@ jobs:
           docker compose run --rm -T --no-deps api alembic upgrade head </dev/null
           docker compose up -d --wait </dev/null
           docker compose up -d --wait --no-deps --force-recreate caddy </dev/null
-          running_api_image=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q api)")
-          built_api_image=$(docker image inspect -f '{{.Id}}' answerforge-api)
-          test "$running_api_image" = "$built_api_image" || { echo 'The API container is not using the newly built image.'; exit 1; }
+          api_container=$(docker compose ps -q api)
+          api_platform=$(docker inspect -f '{{.ImageManifestDescriptor.Platform.OS}}/{{.ImageManifestDescriptor.Platform.Architecture}}' "$api_container")
+          running_api_manifest=$(docker inspect -f '{{.ImageManifestDescriptor.Digest}}' "$api_container")
+          built_api_manifest=$(docker image inspect --platform "$api_platform" -f '{{.Descriptor.Digest}}' answerforge-api)
+          test "$running_api_manifest" = "$built_api_manifest" || { echo 'The API container is not using the newly built image.'; exit 1; }
           host_caddy_hash=$(sha256sum caddy/Caddyfile | cut -d ' ' -f 1)
           mounted_caddy_hash=$(docker compose exec -T caddy sha256sum /etc/caddy/Caddyfile </dev/null | cut -d ' ' -f 1)
           test "$host_caddy_hash" = "$mounted_caddy_hash" || { echo 'Caddy is not using the current configuration file.'; exit 1; }
