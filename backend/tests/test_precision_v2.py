@@ -2,15 +2,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from evals.precision_v2 import PartialSupportPrompt, judge_contexts
 from evals.ragas_evaluate import prepare_cases
-from evals.ragas_trace import build_trace
 from evals.run_research_benchmark import RecordingRetrieval
 from evals.pipeline_trace import TracedRetrieval
 from app.services.retrieval import RetrievalService
 
 
 def test_prompt_teaches_partial_support_and_irrelevance():
+    pytest.importorskip("ragas")
+    from evals.precision_v2 import PartialSupportPrompt
+
     prompt = PartialSupportPrompt()
     assert "at least one" in prompt.instruction
     assert [example[1].verdict for example in prompt.examples] == [1, 1, 0]
@@ -32,6 +33,9 @@ def test_context_metadata_stays_aligned_across_repeats_and_reset():
 
 
 def test_missing_or_misaligned_metadata_is_not_invented():
+    pytest.importorskip("ragas")
+    from evals.precision_v2 import judge_contexts
+
     case = {"retrieved_contexts": ["one", "two"]}
     assert judge_contexts(case, "raw") == ["one", "two"]
     with pytest.raises(ValueError, match="requires recorded"):
@@ -55,6 +59,9 @@ def test_prepare_rejects_misaligned_metadata():
 
 
 def test_incomplete_judge_trace_is_not_scored_as_zero():
+    pytest.importorskip("ragas")
+    from evals.ragas_trace import build_trace
+
     case = {"retrieved_contexts": ["a", "b"]}
     calls = [{"response_model": "ContextPrecisionOutput", "output": {"verdict": 1, "reason": "yes"}}]
     trace = build_trace("context_precision_partial-support-v1", case, calls)
