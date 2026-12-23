@@ -139,6 +139,19 @@ Compose services: `db`, `redis`, `api`, `worker`, `ingestion-worker`, `frontend`
 
 The fictional corpus, runner, metric definitions, experiments, and limits are documented in [docs/evaluation.md](docs/evaluation.md). The [development journey](docs/evaluation-development-journey.md) explains the failures that led to changes in document authority, chunking, and retrieval.
 
+### Full application evaluation: 23 December 2026
+
+We evaluated the production-shaped knowledge-Q&A path on the existing fictional development set: **157 eligible cases** across 15 documents. The run used structure-aware **900/120** chunks, dense top-12 candidates, Gemini reranking to top-5, up to three retrieval rounds, `gemini-3.1-flash-lite` for generation, reranking and judging, and `gemini-embedding-001` for embeddings.
+
+Mean application time was **5.87 seconds per case** on this run on local.
+
+| Metric | Judge prompt | Mean | Scored cases |
+| --- | --- | ---: | ---: |
+| Context precision | Original Ragas | **85.40%** | 132 |
+| Context precision | `partial-support-v1` | **97.14%** | 132 |
+| Context recall | Original Ragas run | **95.13%** | 132 |
+| Faithfulness | Original Ragas run | **89.69%** | 117 |
+
 ## API and MCP
 
 Core HTTP routes (all workspace routes require a signed-in session and workspace membership):
