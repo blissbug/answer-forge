@@ -69,7 +69,7 @@ def prepare_cases(rows: list[dict], references: list[dict], context_only: bool =
 
 
 def score_case(case: dict, metrics: dict, context_view: str = "raw") -> dict:
-    from evals.precision_v2 import judge_contexts
+    from evals.context_view import judge_contexts
 
     scores, errors = {}, {}
     for name, metric in metrics.items():

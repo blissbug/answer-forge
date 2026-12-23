@@ -33,8 +33,7 @@ def test_context_metadata_stays_aligned_across_repeats_and_reset():
 
 
 def test_missing_or_misaligned_metadata_is_not_invented():
-    pytest.importorskip("ragas")
-    from evals.precision_v2 import judge_contexts
+    from evals.context_view import judge_contexts
 
     case = {"retrieved_contexts": ["one", "two"]}
     assert judge_contexts(case, "raw") == ["one", "two"]
