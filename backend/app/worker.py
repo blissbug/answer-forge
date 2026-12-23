@@ -11,7 +11,7 @@ from app.services.agent import AgentOrchestrator
 from app.services.embeddings import EmbeddingError, GeminiEmbeddingService
 from app.services.ingestion import IngestionService, mark_ingestion_failed
 from app.services.llm import GeminiLLMProvider
-from app.services.retrieval import RetrievalService
+from app.services.retrieval import build_retrieval
 from app.services.storage import LocalFileStorage
 from app.telemetry import configure_telemetry, current_trace_id, extract_trace_context, span
 
@@ -40,7 +40,9 @@ def process_agent_run(run_id: str, trace_context: dict[str, str] | None = None) 
                 pending.question.workflow_status = QuestionWorkflowStatus.READY_FOR_REVIEW if pending.question.current_answer_version_id else QuestionWorkflowStatus.FAILED
                 db.commit()
                 return
-            orchestrator = AgentOrchestrator(RetrievalService(GeminiEmbeddingService(settings.gemini_api_key or settings.embedding_api_key, settings.embedding_model, settings.embedding_dimensions), settings.hybrid_retrieval_enabled, settings.retrieval_candidate_multiplier, settings.retrieval_candidate_minimum), GeminiLLMProvider(settings.generation_api_key, settings.llm_model), settings.max_retrieval_rounds, settings.agent_retrieval_top_k)
+            embeddings = GeminiEmbeddingService(settings.gemini_api_key or settings.embedding_api_key, settings.embedding_model, settings.embedding_dimensions)
+            llm = GeminiLLMProvider(settings.generation_api_key, settings.llm_model)
+            orchestrator = AgentOrchestrator(build_retrieval(embeddings, settings, llm), llm, settings.max_retrieval_rounds, settings.agent_retrieval_top_k)
             run = orchestrator.process_run(db, uuid.UUID(run_id), pending.requested_by_id)
             if run and not run.trace_id:
                 run.trace_id = current_trace_id()

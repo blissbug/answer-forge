@@ -17,8 +17,8 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int = 1536
-    chunk_size: int = 1200
-    chunk_overlap: int = 180
+    chunk_size: int = 900
+    chunk_overlap: int = 120
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     redis_url: str = "redis://localhost:6379/0"
     llm_api_key: str | None = None
@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     hybrid_retrieval_enabled: bool = True
     retrieval_candidate_multiplier: int = 5
     retrieval_candidate_minimum: int = 50
+    retrieval_rerank_enabled: bool = True
+    retrieval_rerank_candidates: int = 12
+    retrieval_rerank_timeout_seconds: float = 30.0
     ingestion_job_timeout_seconds: int = 1200
     otel_enabled: bool = False
     otel_service_name: str = "answerforge-api"

@@ -26,7 +26,7 @@ from app.models import AgentRun, AgentRunStatus, AnswerOrigin, AnswerVersion, Ci
 from app.schemas import AgentRunRead, AnswerCreate, AnswerVersionRead, ChunkRead, CitationCreate, CitationRead, DocumentRead, DocumentUpdate, DocumentUploadAccepted, GenerateRequest, IngestionRunRead, KnowledgeAskRead, KnowledgeAskRequest, NotApplicableRequest, PageRead, QuestionRead, QuestionnaireCreate, QuestionnairePreview, QuestionnaireRead, QuestionnaireUpdate, SearchRequest, SearchResult, WorkspaceCreate, WorkspaceRead
 from app.services.embeddings import EmbeddingError, GeminiEmbeddingService
 from app.services.ingestion import remove_from_knowledge
-from app.services.retrieval import RetrievalService
+from app.services.retrieval import build_retrieval
 from app.services.knowledge_ask import KnowledgeAskService, KnowledgeScopeError
 from app.services.llm import GeminiLLMProvider
 from app.services.storage import LocalFileStorage
@@ -183,6 +183,13 @@ def get_llm() -> GeminiLLMProvider:
         return GeminiLLMProvider(config.generation_api_key, config.llm_model)
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+def get_optional_llm() -> GeminiLLMProvider | None:
+    try:
+        return get_llm()
+    except HTTPException:
+        return None
 
 
 def get_workspace_or_404(db: Session, workspace_id: uuid.UUID) -> Workspace:
@@ -731,13 +738,13 @@ def remove_document(document_id: uuid.UUID, db: Session = Depends(get_db)) -> Do
 
 
 @app.post("/workspaces/{workspace_id}/search", response_model=list[SearchResult])
-def search_knowledge(workspace_id: uuid.UUID, payload: SearchRequest, db: Session = Depends(get_db), embeddings: GeminiEmbeddingService = Depends(get_embeddings)) -> list[SearchResult]:
+def search_knowledge(workspace_id: uuid.UUID, payload: SearchRequest, db: Session = Depends(get_db), embeddings: GeminiEmbeddingService = Depends(get_embeddings), llm: GeminiLLMProvider | None = Depends(get_optional_llm)) -> list[SearchResult]:
     get_workspace_or_404(db, workspace_id)
     if payload.document_id is not None and not db.scalar(select(Document.id).where(Document.id == payload.document_id, Document.workspace_id == workspace_id, Document.is_deleted.is_(False))):
         raise HTTPException(status_code=422, detail="The selected document is not active in this workspace.")
     config = get_settings()
     with span("retrieval.search", {"workspace.id": str(workspace_id), "retrieval.top_k": payload.top_k}):
-        return RetrievalService(embeddings, config.hybrid_retrieval_enabled, config.retrieval_candidate_multiplier, config.retrieval_candidate_minimum).search(db, workspace_id, payload.query, payload.top_k, document_id=payload.document_id, filters=payload.filters)
+        return build_retrieval(embeddings, config, llm).search(db, workspace_id, payload.query, payload.top_k, document_id=payload.document_id, filters=payload.filters)
 
 
 @app.post("/workspaces/{workspace_id}/knowledge/ask", response_model=KnowledgeAskRead)
@@ -745,7 +752,7 @@ def ask_knowledge(workspace_id: uuid.UUID, payload: KnowledgeAskRequest, db: Ses
     get_workspace_or_404(db, workspace_id)
     try:
         config = get_settings()
-        return KnowledgeAskService(RetrievalService(embeddings, config.hybrid_retrieval_enabled, config.retrieval_candidate_multiplier, config.retrieval_candidate_minimum), llm, config.max_retrieval_rounds, config.agent_retrieval_top_k).ask(db, workspace_id, payload.question.strip(), payload.document_id, payload.filters)
+        return KnowledgeAskService(build_retrieval(embeddings, config, llm), llm, config.max_retrieval_rounds, config.agent_retrieval_top_k).ask(db, workspace_id, payload.question.strip(), payload.document_id, payload.filters)
     except KnowledgeScopeError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:

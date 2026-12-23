@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_workspace_access
 from app.config import Settings
 from app.models import Document, DocumentChunk, DocumentPage, DocumentStatus, IngestionPhase, IngestionRun, IngestionRunStatus
+from app.services.authority import detect
 from app.services.chunking import chunk_pages
 from app.services.embeddings import EmbeddingService
 from app.services.parsing import parse_document
@@ -30,6 +31,7 @@ class IngestionService:
         run.error_message = None
         db.commit()
         pages = parse_document(self.storage.get_path(document.storage_path), document.document_metadata["mime_type"])
+        authority = detect(document.filename, pages[0].content if pages else "")
         run.phase = IngestionPhase.CHUNKING
         db.commit()
         drafts = chunk_pages(pages, self.settings.chunk_size, self.settings.chunk_overlap)
@@ -54,8 +56,10 @@ class IngestionService:
         db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
         db.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
         db.add_all([DocumentPage(document_id=document.id, page_number=page.page_number, content=page.content, page_metadata=page.metadata) for page in pages])
-        db.add_all([DocumentChunk(document_id=document.id, chunk_index=index, content=draft.content, embedding=vector, chunk_metadata=draft.metadata) for index, (draft, vector) in enumerate(zip(drafts, vectors))])
-        document.document_metadata = {**document.document_metadata, "page_count": len(pages), "chunk_count": len(drafts), "parser": "pypdf" if document.document_metadata["mime_type"] == "application/pdf" else "text", "processing_error": None}
+        db.add_all([DocumentChunk(document_id=document.id, chunk_index=index, content=draft.content, embedding=vector, chunk_metadata={**draft.metadata, **authority.chunk_metadata()}) for index, (draft, vector) in enumerate(zip(drafts, vectors))])
+        document.document_metadata = {**document.document_metadata, **authority.to_metadata(), "page_count": len(pages), "chunk_count": len(drafts), "parser": "pypdf" if document.document_metadata["mime_type"] == "application/pdf" else "text", "processing_error": None}
+        if document.effective_date is None and authority.valid_from:
+            document.effective_date = date.fromisoformat(authority.valid_from)
         document.status = DocumentStatus.READY
         run.status = IngestionRunStatus.SUCCEEDED
         run.phase = IngestionPhase.READY

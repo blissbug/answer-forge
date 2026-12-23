@@ -10,3 +10,8 @@ __pycache__/
 frontend/.npm-cache/
 .demo-auth.env
 .demo-access.txt
+graphify-out/
+.cursor/
+.vscode/
+backend/build/
+backend/evals/results/full-development-*

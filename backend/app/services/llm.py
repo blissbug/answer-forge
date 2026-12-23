@@ -65,6 +65,9 @@ class GeminiLLMProvider:
         self.client = genai.Client(api_key=api_key)
         self.model = model
 
-    def generate_structured(self, prompt: str, response_model: type[T]) -> T:
-        response = self.client.models.generate_content(model=self.model, contents=prompt, config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=response_model))
+    def generate_structured(self, prompt: str, response_model: type[T], timeout_seconds: float | None = None) -> T:
+        request_config: dict = {"response_mime_type": "application/json", "response_schema": response_model}
+        if timeout_seconds is not None:
+            request_config["http_options"] = types.HttpOptions(timeout=max(1, int(timeout_seconds * 1000)))
+        response = self.client.models.generate_content(model=self.model, contents=prompt, config=types.GenerateContentConfig(**request_config))
         return response_model.model_validate(json.loads(response.text or "{}"))

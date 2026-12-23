@@ -1,7 +1,7 @@
 [project]
 name = "answerforge-api"
 version = "0.1.0"
-description = "AnswerForge Stage 1 Knowledge Base API"
+description = "AnswerForge evidence-aware knowledge and questionnaire API"
 requires-python = ">=3.11"
 dependencies = [
   "alembic>=1.14",

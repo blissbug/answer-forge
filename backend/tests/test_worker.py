@@ -121,7 +121,7 @@ def test_ingestion_does_not_replace_chunks_if_access_is_revoked_during_embedding
         return [[1.0]]
 
     monkeypatch.setattr(ingestion, "require_workspace_access", check)
-    monkeypatch.setattr(ingestion, "parse_document", lambda *_args: [object()])
+    monkeypatch.setattr(ingestion, "parse_document", lambda *_args: [SimpleNamespace(content="sample")])
     monkeypatch.setattr(ingestion, "chunk_pages", lambda *_args: [SimpleNamespace(content="fictional")])
     service = IngestionService(SimpleNamespace(get_path=lambda _path: Path("sample")), SimpleNamespace(embed_texts=embed), SimpleNamespace(chunk_size=10, chunk_overlap=1))
 

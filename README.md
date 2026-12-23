@@ -1,220 +1,226 @@
 # AnswerForge
 
-AnswerForge is a prototype questionnaire workflow built around reusable
-company knowledge and evidence-aware AI assistance. It supports document
-ingestion, hybrid retrieval, answer generation, and human review.
+AnswerForge turns company documents into cited answers for security questionnaires.
+Upload documents, review each draft and its evidence, then export approved answers to CSV.
 
-## Roadmap
+**Live app:** [answer-forge.duckdns.org](https://answer-forge.duckdns.org/)
 
-1. **Stage 1 — Knowledge Base:** workspaces, document ingestion,
-   parser output/chunk inspection, pgvector retrieval, and lifecycle-safe
-   removal.
-2. **Stage 2 — Questionnaire Workflow:** CSV/XLSX mapping/import,
-   answer versions, manual evidence, review decisions, and CSV export.
-3. **Stage 3 — Agent Orchestration:** bounded retrieval,
-   grounded drafts, verification, AgentRun tracing, and Redis/RQ workers.
-4. **Stage 4 — Retrieval and ingestion:** hybrid retrieval, HNSW and full-text
-   indexes, and an asynchronous ingestion worker.
+## The hard problem: knowing when an answer is supported
 
-## Architecture
+A plausible answer can still cite the wrong document, miss one part of a question, or use an outdated policy. We built an eval corpus with questions, expected answers, and cases where the right response is to abstain or flag a conflict. Running the real answer pipeline against it let us inspect retrieved passages, citations, and failures instead of relying on a single score.
+
+That led us to try different chunk sizes, dense and hybrid search, and rerankers. Keeping document structure in the chunks and reranking candidates improved retrieval in our development corpus. The evals also showed where a judge gave misleading scores, so we versioned that scoring change rather than presenting it as an answer-quality gain. See [evaluation details](docs/evaluation.md) and [the investigation](docs/evaluation-development-journey.md).
+
+## What broke
+
+We had a retrieval system that could find the right document but still miss a crucial passage. In one case, it omitted a $500 fee and confidently gave an incomplete total. I traced the candidates and found that numeric matching had pushed the fee outside the top five; I also found the verifier had accepted the incomplete answer. 
+Rather than remove numeric matching globally, I compared chunking and ranking approaches, audited the evaluation judge’s reasoning, and introduced a versioned partial-support metric without overwriting the original. 
+Structure-aware chunks plus Gemini reranking produced the best retrieval-only result, so I ported that approach with a fallback. 
+
+---
+
+## What it does
+
+- **Knowledge workspace** - workspace-scoped PDF, TXT, and Markdown ingestion with asynchronous parsing (PDF text extraction, page metadata), structure-aware chunking (900 characters / 120 overlap, heading paths and table rows kept together), Gemini embeddings, and live processing updates.
+- **Retrieval and reranking** - dense vector search proposes the top 12 candidate chunks, a Gemini structured-output reranker orders the best 5, and any reranker failure falls back to dense order. Hybrid dense + PostgreSQL full-text + identifier/relaxed-lexical fusion remains available when reranking is disabled or embeddings are unavailable.
+- **Bounded multi-step research** - assesses whether retrieved passages answer the question, can run follow-up searches from a model-suggested query, then drafts an answer, independently verifies it, allows one revision, and validates citations against supplied chunks.
+- **Safe grounding** - deterministic insufficient-evidence responses when evidence is missing, conflicting, or citations cannot be verified; citation snapshots preserve quoted text and source identity even after a document is removed from active knowledge.
+- **Questionnaire workflow** - CSV/XLSX questionnaire import with column mapping, per-question generation and regeneration, answer versions, evidence status, citation inspection, approve/reject/not-applicable review states, and CSV export of approved answers.
+- **Workspaces and auth** - Google OpenID Connect sign-in, session cookies, workspace membership checks on every resource and background job, upload limits, and per-client rate limiting.
+- **MCP access** - optional authenticated MCP server with Auth0 account linking for read/search Q&A and document upload tools.
+- **Evaluation suite** - versioned fictional corpus, real application runner, Ragas metrics, outcome judge, judge-agreement report, trace diagnostics, retry/preflight helpers, and progress tracking.
+
+## How it works
 
 ```text
-                  Next.js
-                     |
-                     v
-                  FastAPI
-                /    |    \
-               v     v     v
-        PostgreSQL  Storage  Redis/RQ Worker
-         + pgvector             |
-                |               v
-                v          LLM Provider
-          Embedding Provider
+Upload -> Parse -> Chunk -> Embed -> Store
+                                      |
+Question -> Retrieval -> Rerank -> Evidence assessment -> Draft -> Verify -> Review -> Export
+              |          |               |
+              |          `-- fallback    `-- follow-up ---- `-- abstain if unsupported
+              `-- dense top-12 / hybrid
 ```
 
-```text
-Upload → Parse → Chunk → Embed → Store → Search
-```
+The landing page includes downloadable fictional samples (`docs/samples/company-security.md` and `docs/samples/questionnaire.csv`, served from `frontend/public/samples/`) and an optional walkthrough video slot configured with `NEXT_PUBLIC_DEMO_VIDEO_URL`.
 
-The frontend is in `frontend/`; the FastAPI application, Alembic migration, and
-tests are in `backend/`. The local PostgreSQL 16 image includes pgvector.
+## Quick start
 
-The previous hybrid retrieval implementation is the working baseline. See [the
-retrieval comparison](docs/retrieval-benchmark.md) for experimental results and limitations.
+### Prerequisites
 
-## Retrieval experiments and decisions
+- Docker Desktop or Docker Engine with Compose v2
+- A Google OAuth **Web application** client ([Google Cloud Console](https://console.cloud.google.com/))
+- A Gemini API key
 
-The app uses bounded multi-step research: it retrieves company passages, assesses
-whether they answer the question, and can search again using a model-suggested
-query. The collected evidence feeds a draft, an independent verification step,
-and human review. The Gemini function-calling prototype was evaluated and removed;
-it is not part of the current answer path.
-
-We investigated identifier misses such as `506`: PostgreSQL's strict full-text
-query required all terms, while a verbose follow-up ranked the target poorly in
-vector search. The retained hybrid combines dense, full-text, exact-identifier
-and lower-weight relaxed keyword candidates using reciprocal-rank fusion (RRF).
-We also tested BM25 with RRF, exact-ID matching and alternative weights. On a
-15-question fictional development set, the previous hybrid achieved recall@5
-0.967, MRR@5 0.933 and nDCG@5 0.925; the initial BM25 hybrid scored 0.833,
-0.833 and 0.816. A weighted BM25/ID variant recovered recall to 0.967 but
-its MRR and nDCG remained lower (0.883 and 0.887). We retained the prior hybrid.
-
-We compared the previous research loop against an experimental Gemini tool
-loop. In one paired 12-case development run, both answered 7/8 answerable
-questions and abstained on 4/4 missing/conflicting cases. In one separate
-12-case challenge run, both answered 8/8 and abstained on 4/4; mean elapsed
-times were 10.18 s for the previous loop and 11.73 s for tool calling. A
-long-document multi-hop run produced different outcomes when the two approaches
-retrieved different evidence; when given the same five chunks, both answered
-the original case and both abstained on an explicit contradiction in 3/3 runs.
-
-These are small, synthetic, developer-labeled experiments, not production
-accuracy claims. The challenge cases share an author with development, have
-now been used, and are not an independent held-out set. The timings include
-provider and network variability; answer and citation judgments are not
-independently reviewed. The edited development fixture has changed since some
-earlier runs. See [retrieval findings](docs/retrieval-benchmark.md) and
-[research comparisons](docs/research-comparison.md) for data and limitations.
-
-## Run locally
-
-Use the Docker Compose stack and its same-origin Caddy proxy. Configure Google sign-in and the provider keys following [docs/demo.md](docs/demo.md), then run:
+### 1. Configure the environment
 
 ```sh
+cp .env.example .env
+```
+
+Edit `.env` and set:
+
+```dotenv
+GOOGLE_CLIENT_ID=your-google-client-id
+GOOGLE_CLIENT_SECRET=your-google-client-secret
+PUBLIC_BASE_URL=http://localhost
+GEMINI_API_KEY=your-gemini-api-key
+```
+
+Add the exact authorized redirect URI `http://localhost/api/auth/google/callback` to the Google OAuth client. If your consent screen is in testing mode, add your Google account as a test user.
+
+Defaults in `.env.example`: `LLM_MODEL=gemini-3.6-flash`, `EMBEDDING_MODEL=gemini-embedding-2`, `EMBEDDING_DIMENSIONS=1536`, `MAX_RETRIEVAL_ROUNDS=3`, `AGENT_RETRIEVAL_TOP_K=5`, `CHUNK_SIZE=900`, `CHUNK_OVERLAP=120`, `RETRIEVAL_RERANK_ENABLED=true`, `RETRIEVAL_RERANK_CANDIDATES=12`, `RETRIEVAL_RERANK_TIMEOUT_SECONDS=30`. The configured embedding dimensions must match the migrated vector column.
+
+Changing chunking only affects newly ingested documents. **Re-ingest existing documents** (for example, remove and re-upload them) to replace legacy 1200/180 page chunks with structure-aware 900/120 chunks.
+
+### 2. Build, migrate, and start
+
+```sh
+docker compose config --quiet
 docker compose build
 docker compose up -d db redis
 docker compose run --rm --no-deps api alembic upgrade head
 docker compose up -d
 ```
 
-Open http://localhost. The landing page is public; workspaces require Google sign-in. Existing demo workspaces require an explicit owner assignment described in the setup guide. The configured embedding dimensions must match the migrated vector column (1536 by default).
+Open <http://localhost>. The landing page is public; the proxied health check is <http://localhost/api/health>. Migrations are explicit and are not run automatically by the API or worker containers.
 
-## Run with Docker
+### 3. Try the sample flow
 
-For a production-like local stack with Caddy, FastAPI, the RQ worker,
-PostgreSQL/pgvector, Redis, and Next.js, see [docs/deployment.md](docs/deployment.md).
-The stack is reached at <http://localhost>; the proxied health endpoint is
-<http://localhost/api/health>.
+1. Download the sample document and questionnaire from the **Try the sample** section of the landing page.
+2. Choose **Get started**, sign in with Google, and create a workspace.
+3. Upload `company-security.md` under **+ Add document** and wait for the status to become **Ready**. Open it to inspect extracted pages, chunks, metadata, and notes.
+4. In **Company knowledge**, ask:
+   - `How long are backups retained and how often are restore tests performed?` - produces a grounded answer with evidence status and citations.
+   - `Does Cedarbridge hold a SOC 2 certification?` - returns an insufficient-evidence response instead of inventing a claim.
+   - `Where is customer data hosted?` - abstains because the handbook explicitly does not establish hosting.
+5. Import `questionnaire.csv` under **+ New Questionnaire**, map the question and answer columns, and import it.
+6. Generate all drafts (or one question), open each answer, inspect citations and evidence status, edit if needed, and approve, reject, or mark not applicable.
+7. Export the questionnaire CSV - only questions currently marked **APPROVED** with an answer are included.
 
-## API
+See [docs/demo.md](docs/demo.md) for the full setup and demo guide, including existing-workspace owner assignment and demo-video configuration.
 
-- `GET /health`
+## Architecture
+
+```text
+                       Browser
+                          |
+                       Caddy :80/443
+                    /          |          \
+             /api/*             |           /*
+                |               /mcp         |
+              FastAPI -----------+-------> Next.js 15 / React 19
+             /   |   \                          (App Router, Tailwind)
+            v    v    v
+  PostgreSQL   Redis   Shared upload volume
+  + pgvector   / RQ        |
+     |           |          v
+     |      agent worker + ingestion worker
+     |           |
+     |           v
+     |      Gemini (generation + reranking + embeddings)
+     v
+  Gemini embeddings
+```
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS |
+| API | FastAPI, SQLAlchemy 2, Alembic, Pydantic Settings |
+| Data | PostgreSQL 16 + pgvector, Redis with RQ queues |
+| Ingestion | PDF/TXT/MD parsing, page metadata, structure-aware 900/120 character chunks, async ingestion worker |
+| Retrieval | Dense top-12 -> Gemini structured-output rerank to top-5; fallback dense/hybrid RRF with lexical, exact ID, and relaxed keyword channels |
+| AI | Gemini generation and reranking with structured outputs, Gemini embeddings |
+| Edge | Caddy same-origin proxy for `/api/*`, `/mcp`, OAuth resource metadata, and the frontend |
+| Integrations | Google OIDC sessions; optional Auth0-authenticated MCP server |
+
+Compose services: `db`, `redis`, `api`, `worker`, `ingestion-worker`, `frontend`, and `caddy`. The agent and ingestion workers share the backend image and `upload_data` volume with the API. Compose details and deployment operations are in [docs/deployment.md](docs/deployment.md).
+
+## Evaluation
+
+The fictional corpus, runner, metric definitions, experiments, and limits are documented in [docs/evaluation.md](docs/evaluation.md). The [development journey](docs/evaluation-development-journey.md) explains the failures that led to changes in document authority, chunking, and retrieval.
+
+## API and MCP
+
+Core HTTP routes (all workspace routes require a signed-in session and workspace membership):
+
+- `GET /health`; authentication under `/api/auth/*` (`status`, `me`, `google/start`, `google/callback`, `logout`, optional Auth0 linking)
 - `POST|GET /workspaces`, `GET /workspaces/{id}`
-- `POST|GET /workspaces/{id}/documents` (list uses `active`, `removed`, or
-  `all` visibility)
-- `GET /documents/{id}`, `/content`, `/chunks`, and `/original`
-- `PATCH /documents/{id}` for notes
-- `POST /documents/{id}/remove`
-- `POST /workspaces/{id}/search`
-- `POST /workspaces/{id}/knowledge/ask` (ephemeral grounded answer; optional active `document_id` scope)
-- `POST /workspaces/{id}/questionnaires/preview`, then `POST /workspaces/{id}/questionnaires`
-- `GET /workspaces/{id}/questionnaires`, `GET /questionnaires/{id}`, and `/questions`
-- `DELETE /questionnaires/{id}` permanently removes a questionnaire, its questions,
-  answer history, and retained questionnaire source file.
-- `POST /questions/{id}/answers`, `/approve`, `/reject`, and `/not-applicable`
-- `GET /questions/{id}/answers`, `GET /answer-versions/{id}`, and `/citations`
-- `POST /answer-versions/{id}/citations`, `DELETE /citations/{id}`
+- `POST|GET /workspaces/{id}/documents`, `GET /documents/{id}`, `/content`, `/chunks`, `/original`, `PATCH /documents/{id}`, `POST /documents/{id}/remove`, retry ingestion, and `GET /workspaces/{id}/document-events` (SSE)
+- `POST /workspaces/{id}/search`, `POST /workspaces/{id}/knowledge/ask` (optional active `document_id` scope)
+- `POST /workspaces/{id}/questionnaires/preview`, `POST|GET /workspaces/{id}/questionnaires`, `GET /questionnaires/{id}`, `/questions`, `DELETE /questionnaires/{id}`
+- `POST /questionnaires/{id}/generate`, `POST /questions/{id}/generate`, `/regenerate`
+- `POST /questions/{id}/answers`, `/approve`, `/reject`, `/not-applicable`; `GET /questions/{id}/answers`, `GET /answer-versions/{id}`, `/citations`; add/delete citations
 - `GET /questionnaires/{id}/export?format=csv`
+- `GET /agent-runs/{id}`, `GET /questions/{id}/agent-runs`
 
-The questionnaire export contains the configured question and answer columns,
-and includes only questions currently marked **APPROVED** with an answer.
-- `POST /questionnaires/{id}/generate`, `POST /questions/{id}/generate`, and `/regenerate`
-- `GET /agent-runs/{id}` and `GET /questions/{id}/agent-runs`
+MCP clients connect to `/mcp` through Auth0 access tokens linked to a signed-in Google user. Tools: `list_workspaces`, `list_documents`, `get_document_status`, `search_knowledge`, `ask_knowledge` (scope `documents:read`), and `upload_document` (scope `documents:write`). See [docs/mcp.md](docs/mcp.md).
 
-## Stage 3 design
+## Local development and tests
 
-Generation is an automation layer over the same AnswerVersion and
-Citation model used by human review. An AgentRun performs a bounded research,
-draft, and verification sequence outside database transactions; one short
-transaction then persists an AGENT version, citation snapshots, current pointer,
-question state, and run outcome together. Missing evidence is a successful,
-deterministic abstention that still goes to human review. Redis/RQ only enqueue
-and invoke work—the core orchestrator remains directly testable without them.
+Run backend tests from `backend/`:
 
-## Stage 2 design
+```sh
+cd backend
+python -m venv .venv
+.venv/Scripts/pip install -e ".[dev]"   # Windows; use .venv/bin/pip on macOS/Linux
+.venv/Scripts/python -m pytest -q
+```
 
-The application creates `AnswerVersion` rows for answer edits; the `Question` owns its review
-state. Evidence coverage is a separate field, and every `Citation` snapshots
-quoted text and provenance. Citations can currently be added or removed, and
-questionnaire deletion removes history, so these records are not immutable
-audit logs. The snapshots preserve evidence when a
-knowledge document is removed and its chunks are deleted. Export is an action,
-not a questionnaire lifecycle state.
+For a host-run API against containerized dependencies:
 
-## Removal behaviour
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d db redis
+cd backend
+# .env: DATABASE_URL=postgresql+psycopg://answerforge:answerforge-local@localhost:5432/answerforge
+alembic upgrade head
+uvicorn app.main:app --reload
+```
 
-**Remove from Knowledge** intentionally preserves the `Document` record and
-the original stored source file. It sets `is_deleted = true` and `deleted_at`,
-then hard-deletes the document's chunks and embeddings. The source immediately
-stops appearing in retrieval; repeat removal requests are safe.
+For the frontend:
 
-This split is intentional: a later `Citation` can retain a snapshot of its
-quoted text/page/section and continue naming a removed source even after its
-chunk is gone. One day after creation, the automatic cleanup permanently deletes
-the document, its original file, and its citations. Questionnaires and their
-questions, answers, and original files are also permanently deleted one day
-after creation. Cleanup runs every minute while the API is running.
+```sh
+cd frontend
+npm ci
+npm run dev
+```
 
-Uploads default to 20 MB per file and 100 documents across the installation;
-configure these with `MAX_UPLOAD_SIZE_MB` and `MAX_DOCUMENTS`. Requests default
-to 120 per client address per minute (`RATE_LIMIT_PER_MINUTE`); Redis must be
-available. Deployments behind a proxy must configure trusted proxy addresses so
-the API receives the real client address.
+Use `NEXT_PUBLIC_API_URL=http://localhost:8000` when running the frontend dev server separately from the API. The Docker Compose flow is the recommended way to exercise Caddy, OAuth callbacks, queues, and workers together. Frontend details are in [frontend/README.md](frontend/README.md).
 
-## Important design decisions
+Optional evaluation dependencies and commands are listed in [docs/evaluation.md](docs/evaluation.md); from `backend/`, install them with `pip install -e ".[eval]"`.
 
-- **Soft document lifecycle, hard chunk deletion:** preserves historical source
-  identity while eliminating active retrievable evidence.
-- **Snapshot evidence later:** citations should store quoted text because chunk
-  IDs may become null after removal; keeping all chunks forever is simpler but
-  conflicts with removing active knowledge.
-- **Local `FileStorage`:** fastest local setup and a clean `save/exists/get_path`
-  contract. It will be replaced by an S3-compatible implementation for shared,
-  durable deployments.
-- **PostgreSQL + pgvector:** relational lifecycle data and vector queries share
-  a transaction boundary. At much larger scale, indexing/tuning or a separate
-  retrieval service may be warranted.
-- **Paragraph-aware character chunks:** a defensible, inspectable baseline with
-  overlap and page/offset metadata. Semantic chunking is deferred until
-  evaluation proves it useful.
-- **Embedding abstraction:** ingestion and search depend on a small interface;
-  the current Gemini Embedding 2 implementation uses 1536-dimensional output
-  and retrieval-specific query/document formatting. Changing providers or
-  dimensions requires re-embedding/migration work.
-- **Workspace-scoped retrieval:** the SQL join filters both workspace and
-  `is_deleted = false` before top-k ranking, avoiding cross-company evidence.
-- **Asynchronous ingestion:** uploads create an ingestion run processed by the
-  `answerforge-ingestion` worker; the API and worker need shared storage.
+## Project layout
 
-## Limits today
+```text
+.
+|-- backend/              FastAPI app, services, workers, MCP server, Alembic, tests, evals
+|   |-- app/              API routes, models, auth, grounding, retrieval, chunking, reranking, agents
+|   |-- alembic/          Database migrations
+|   |-- evals/            Corpus, runners, Ragas/outcome scoring and diagnostics
+|   `-- tests/            Unit, API, lifecycle, auth, exporter, and evaluation tests
+|-- frontend/             Next.js 15 application, components, styles, public samples
+|-- caddy/                Caddy reverse proxy configuration
+|-- docs/                 Setup, deployment, evaluation, grounding, identity, MCP docs
+|-- scripts/              Local helper scripts
+|-- .github/workflows/    CI, optional deployment, and manual Ragas workflow
+`-- docker-compose.yml    7-service stack
+```
 
-- Local filesystem storage
-- No representative, held-out retrieval or answer-quality benchmark
-- PDF/TXT/MD only; PDF OCR is not enabled
-- Google sign-in and workspace access are available; multi-user collaboration
-  and a complete independent security audit remain unfinished
-- No public-web browsing, autonomous approval, source-authority policy, or
-  unbounded agent loops
+## Documentation
 
-## Tests
+- [Setup and guided demo](docs/demo.md)
+- [Deployment and operations](docs/deployment.md)
+- [Evaluation suite, commands, and metric definitions](docs/evaluation.md)
+- [Grounding and citation checks](docs/grounding.md)
+- [Identity, workspace access, and retention](docs/identity-architecture.md)
+- [MCP server and Auth0](docs/mcp.md)
+- [Frontend development](frontend/README.md)
 
-Run `cd backend && pytest`. Tests cover parsing failure modes, chunk ordering
-and overlap, the critical removal lifecycle, questionnaire import, and the
-independent retrieval/end-to-end evaluation metrics. Add a PostgreSQL test
-database for API-level upload/retrieval and queued-worker integration tests
-when running this as CI.
+## Configuration, retention, and current scope
 
-For a reproducible walkthrough and fictional sample data, see
-[docs/demo.md](docs/demo.md). The [evaluation guide](docs/evaluation.md)
-explains how to collect labels and report AI quality without inventing results.
-
-## Guided sample and demo video
-
-The home screen links to downloadable fictional sample files and walks visitors through the workflow. Set `NEXT_PUBLIC_DEMO_VIDEO_URL` to an HTTPS video URL or a file in `frontend/public` (for example `/demo.mp4`) before building the frontend. If unset, the screen displays a placeholder. Next.js public environment variables are embedded at build time; rebuild after changing it. See [docs/roadmap.md](docs/roadmap.md) for the planned security, AI evaluation, and UI work.
-
-## Workspace access
-
-The landing page is public. Workspace access uses Google sign-in and the
-workspace authorization described in [docs/demo.md](docs/demo.md). Public use
-requires HTTPS and the deployment checks in that guide.
+- **Demo retention:** the API cleanup loop purges documents and questionnaires older than 24 hours (including stored files and associated citations). This is aimed at demo environments; configure a different retention policy for durable production storage.
+- **Limits and rate limiting:** defaults are 20 MB per upload, 100 active documents, and 120 requests per client per minute. Configure with `MAX_UPLOAD_SIZE_MB`, `MAX_DOCUMENTS`, and `RATE_LIMIT_PER_MINUTE`; Redis must be available.
+- **Supported formats:** PDF (text extraction, no OCR), TXT, and Markdown.
+- **Storage:** local filesystem storage shared by API and workers. S3-compatible storage is a natural production upgrade.
+- **Collaboration scope:** Google sign-in and per-workspace ownership are implemented; shared-workspace invitations and role-specific permissions are not yet implemented.
+- **Model configuration:** changing embedding provider or dimensions requires re-embedding and a matching vector-column migration. `LLM_MODEL`, `EMBEDDING_MODEL`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, and `RETRIEVAL_RERANK_*` configure generation, embeddings, chunking, and reranking.
+- **Samples:** all sample documents and evaluation corpora are fictional; keep real provider keys and production `.env` files private.

@@ -1,36 +1,46 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AnswerForge frontend
 
-## Getting Started
+Next.js 15 (App Router), React 19, and Tailwind CSS frontend for AnswerForge.
 
-First, run the development server:
+## Pages and components
+
+- `src/app/page.tsx` - signed-in application shell: workspaces, documents, questionnaires, review, and export.
+- `src/app/demo-guide.tsx` - public landing page with the sample document/questionnaire downloads and demo video slot.
+- `src/app/knowledge-workspace.tsx` - ask/search over workspace knowledge with evidence status and citations.
+- `src/app/questionnaire-panel.tsx` - questionnaire generation, answer versions, citations, and human review.
+- `src/app/sign-in.tsx` - Google sign-in screen.
+
+## Local development
+
+Install dependencies and start the dev server:
 
 ```bash
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000. The frontend reads the API base URL from `NEXT_PUBLIC_API_URL` (default `/api`). When running the frontend separately from the API on port 8000, set:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+For the full stack with Caddy routing `/api`, `/mcp`, and the frontend on one origin, use the root `docker compose` setup described in [../README.md](../README.md).
 
-## Learn More
+## Environment variables
 
-To learn more about Next.js, take a look at the following resources:
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | Browser-facing API base path or URL. Defaults to `/api` (same-origin via Caddy). |
+| `NEXT_PUBLIC_DEMO_VIDEO_URL` | Optional URL for the walkthrough video on the landing page (for example `/demo.mp4` from `public/`). |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Both variables are inlined at build time; rebuild after changing them.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Build and lint
 
-## Deploy on Vercel
+```bash
+npm run lint
+npm run build
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The production image is built from `Dockerfile`; `next.config.ts` keeps the default Next.js configuration because routing and proxying are handled by Caddy.
